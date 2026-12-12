@@ -5,7 +5,11 @@ import os
 import re
 from typing import Any, Dict, Optional
 
-from core.ocr_parser import extract_candidate_reading
+from core.ocr_parser import (
+    RETAKE_KWH_MESSAGE,
+    extract_candidate_reading,
+    validate_ocr_screen_reading,
+)
 
 
 BEDROCK_PROMPT = """You are reading an Indian residential digital electricity meter (MSEDCL / Mahavitaran).
@@ -160,6 +164,21 @@ def analyze_meter_photo(
     detections = _call_rekognition(bucket, s3_key, region)
     parsed = extract_candidate_reading(detections, previous_reading)
 
+    if not parsed["screen"]["isKwhScreen"] or parsed.get("rejectedOutOfRange"):
+        return {
+            "provider": "rekognition",
+            "bedrockFallbackUsed": False,
+            "readingKwh": None,
+            "confidence": parsed["confidence"],
+            "screen": {
+                **parsed["screen"],
+                "isKwhScreen": False,
+                "message": RETAKE_KWH_MESSAGE,
+            },
+            "rawLines": parsed["rawLines"],
+            "notes": RETAKE_KWH_MESSAGE,
+        }
+
     if not parsed["needsFallback"] and parsed["readingKwh"] is not None:
         return {
             "provider": "rekognition",
@@ -184,19 +203,48 @@ def analyze_meter_photo(
     reading_val = bedrock_data.get("reading_kwh")
 
     if not is_kwh:
-        screen_msg = f"Meter is showing '{screen_type}', not cumulative kWh. Please wait for the 'kWh' screen and retake."
-    else:
-        screen_msg = "Verified cumulative kWh screen via Bedrock Vision."
+        return {
+            "provider": "bedrock_vision",
+            "bedrockFallbackUsed": True,
+            "readingKwh": None,
+            "confidence": float(bedrock_data.get("confidence", 0.0)),
+            "screen": {
+                "screenType": screen_type,
+                "isKwhScreen": False,
+                "message": RETAKE_KWH_MESSAGE,
+            },
+            "rawLines": parsed["rawLines"],
+            "notes": bedrock_data.get("notes", RETAKE_KWH_MESSAGE),
+        }
+
+    range_error = validate_ocr_screen_reading(
+        float(reading_val) if reading_val is not None else None,
+        previous_reading,
+    )
+    if range_error:
+        return {
+            "provider": "bedrock_vision",
+            "bedrockFallbackUsed": True,
+            "readingKwh": None,
+            "confidence": float(bedrock_data.get("confidence", 0.0)),
+            "screen": {
+                "screenType": "non_kwh_range",
+                "isKwhScreen": False,
+                "message": RETAKE_KWH_MESSAGE,
+            },
+            "rawLines": parsed["rawLines"],
+            "notes": RETAKE_KWH_MESSAGE,
+        }
 
     return {
         "provider": "bedrock_vision",
         "bedrockFallbackUsed": True,
-        "readingKwh": float(reading_val) if reading_val is not None and is_kwh else None,
+        "readingKwh": float(reading_val),
         "confidence": float(bedrock_data.get("confidence", 0.0)),
         "screen": {
             "screenType": screen_type,
-            "isKwhScreen": is_kwh,
-            "message": screen_msg,
+            "isKwhScreen": True,
+            "message": "Verified cumulative kWh screen via Bedrock Vision.",
         },
         "rawLines": parsed["rawLines"],
         "notes": bedrock_data.get("notes", "Bedrock Vision fallback used due to glare/angle/screen check."),

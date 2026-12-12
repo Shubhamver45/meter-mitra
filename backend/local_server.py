@@ -1,6 +1,7 @@
 """Zero-dependency local HTTP dev server for Meter Mitra."""
 
 import json
+import logging
 import os
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -15,6 +16,7 @@ from lambdas.service import handle_request  # noqa: E402
 from seed_tariffs import seed  # noqa: E402
 
 
+logger = logging.getLogger(__name__)
 UPLOAD_DIR = ROOT / "local_uploads"
 
 
@@ -41,7 +43,13 @@ class MeterMitraHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path[4:] if parsed.path.startswith("/api/") else parsed.path
         query = {k: v[0] for k, v in parse_qs(parsed.query).items()}
-        status, payload = handle_request("GET", path, query=query)
+        try:
+            status, payload = handle_request("GET", path, query=query)
+        except Exception:
+            logger.exception("Unhandled error processing GET %s", path)
+            status, payload = 400, {
+                "error": "Could not process that request. Please verify your meter input and try again."
+            }
         self._send_json(status, payload)
 
     def do_POST(self) -> None:  # noqa: N802
@@ -55,7 +63,13 @@ class MeterMitraHandler(BaseHTTPRequestHandler):
         except json.JSONDecodeError:
             self._send_json(400, {"error": "Invalid JSON"})
             return
-        status, payload = handle_request("POST", path, query=query, body=body)
+        try:
+            status, payload = handle_request("POST", path, query=query, body=body)
+        except Exception:
+            logger.exception("Unhandled error processing POST %s", path)
+            status, payload = 400, {
+                "error": "Could not process that meter reading. Please verify the display shows kWh and try again."
+            }
         self._send_json(status, payload)
 
     def do_PUT(self) -> None:  # noqa: N802

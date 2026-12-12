@@ -1,6 +1,7 @@
 """Shared API request handler used by AWS API Gateway Lambda and local dev server."""
 
 import json
+import math
 import os
 import uuid
 from datetime import datetime, timezone
@@ -8,7 +9,11 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from core.appliances import APPLIANCE_CATALOG, build_what_to_cut, compose_alert_messages
 from core.forecast import forecast_cycle, parse_iso_dt
-from core.ocr_parser import validate_reading_sanity
+from core.ocr_parser import (
+    RETAKE_KWH_MESSAGE,
+    validate_ocr_screen_reading,
+    validate_reading_sanity,
+)
 from core.storage import get_store
 from core.tariff import DEFAULT_TARIFF_SCHEDULES, evaluate_slab_risk
 from lambdas.ocr_service import analyze_meter_photo
@@ -213,21 +218,34 @@ def handle_request(
             if readings
             else (user["baselineDate"] if user else _utc_now_iso())
         )
-        now_ts = str(body.get("timestamp") or _utc_now_iso())
-        days_since = max(0.0, (parse_iso_dt(now_ts) - parse_iso_dt(prev_ts)).total_seconds() / 86400.0)
+        try:
+            now_ts = str(body.get("timestamp") or _utc_now_iso())
+            days_since = max(0.0, (parse_iso_dt(now_ts) - parse_iso_dt(prev_ts)).total_seconds() / 86400.0)
+        except ValueError as exc:
+            return 400, {"error": f"Invalid timestamp: {exc}"}
 
         ocr_result = analyze_meter_photo(
             s3_key=s3_key,
             previous_reading=prev_reading,
             simulation_mode=simulation_mode,
         )
-        sanity = None
-        if ocr_result.get("readingKwh") is not None:
-            sanity = validate_reading_sanity(
-                new_reading=float(ocr_result["readingKwh"]),
-                previous_reading=prev_reading,
-                days_since_previous=days_since,
-            )
+        screen_error = validate_ocr_screen_reading(
+            ocr_result.get("readingKwh"),
+            prev_reading,
+        )
+        if not ocr_result.get("screen", {}).get("isKwhScreen") or screen_error:
+            return 400, {
+                **ocr_result,
+                "error": RETAKE_KWH_MESSAGE,
+                "previousReading": prev_reading,
+                "sanity": None,
+            }
+
+        sanity = validate_reading_sanity(
+            new_reading=float(ocr_result["readingKwh"]),
+            previous_reading=prev_reading,
+            days_since_previous=days_since,
+        )
         return 200, {
             **ocr_result,
             "previousReading": prev_reading,
@@ -243,8 +261,15 @@ def handle_request(
         except (KeyError, ValueError, TypeError):
             return 400, {"error": "readingKwh must be a valid number."}
 
+        if not math.isfinite(reading_kwh):
+            return 400, {"error": "readingKwh must be a valid finite number."}
+
         timestamp = str(body.get("timestamp") or _utc_now_iso())
-        parse_iso_dt(timestamp)
+        try:
+            parse_iso_dt(timestamp)
+        except ValueError:
+            return 400, {"error": "Invalid reading timestamp."}
+
         readings = store.list_readings(user_id)
         prev_reading = float(readings[-1]["readingKwh"]) if readings else float(user["baselineReading"])
         prev_ts = readings[-1]["timestamp"] if readings else user["baselineDate"]
@@ -256,9 +281,9 @@ def handle_request(
             days_since_previous=days_since,
         )
         if not sanity["valid"]:
-            return 422, {"error": sanity["errors"][0], "sanity": sanity}
+            return 400, {"error": sanity["errors"][0], "sanity": sanity}
         if sanity["needsOverride"] and not body.get("overrideConfirmed"):
-            return 422, {"error": sanity["warnings"][0], "sanity": sanity}
+            return 400, {"error": sanity["warnings"][0], "sanity": sanity}
 
         entry = {
             "userId": user_id,

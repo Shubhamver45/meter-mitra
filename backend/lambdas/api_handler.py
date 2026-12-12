@@ -1,6 +1,7 @@
 """AWS API Gateway HTTP API (v2) Lambda entrypoint."""
 
 import json
+import logging
 import sys
 from pathlib import Path
 from typing import Any, Dict
@@ -12,6 +13,9 @@ if str(ROOT) not in sys.path:
 
 from lambdas.service import handle_request  # noqa: E402
 
+
+logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
 
 CORS_HEADERS = {
     "Content-Type": "application/json",
@@ -36,14 +40,27 @@ def handler(event: Dict[str, Any], _context: Any) -> Dict[str, Any]:
     if event.get("body"):
         try:
             body_obj = json.loads(event["body"])
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, TypeError):
             return {
                 "statusCode": 400,
                 "headers": CORS_HEADERS,
                 "body": json.dumps({"error": "Invalid JSON body"}),
             }
 
-    status, payload = handle_request(method, raw_path, query=query, body=body_obj)
+    try:
+        status, payload = handle_request(method, raw_path, query=query, body=body_obj)
+    except Exception:
+        logger.exception("Unhandled error processing %s %s", method, raw_path)
+        return {
+            "statusCode": 400,
+            "headers": CORS_HEADERS,
+            "body": json.dumps(
+                {
+                    "error": "Could not process that meter reading. Please verify the display shows kWh and try again."
+                }
+            ),
+        }
+
     return {
         "statusCode": status,
         "headers": CORS_HEADERS,
