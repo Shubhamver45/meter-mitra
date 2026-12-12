@@ -1,0 +1,153 @@
+"""Storage abstraction supporting Amazon DynamoDB and local JSON persistence."""
+
+import json
+import os
+from decimal import Decimal
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from .tariff import get_default_tariff
+
+
+def _to_decimal(obj: Any) -> Any:
+    if isinstance(obj, float):
+        return Decimal(str(obj))
+    if isinstance(obj, dict):
+        return {k: _to_decimal(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_to_decimal(v) for v in obj]
+    return obj
+
+
+def _from_decimal(obj: Any) -> Any:
+    if isinstance(obj, Decimal):
+        if obj == int(obj):
+            return int(obj)
+        return float(obj)
+    if isinstance(obj, dict):
+        return {k: _from_decimal(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_from_decimal(v) for v in obj]
+    return obj
+
+
+class LocalJsonStore:
+    """File-backed store for local hackathon development without AWS credentials."""
+
+    def __init__(self, db_path: Optional[str] = None) -> None:
+        default_path = Path(__file__).resolve().parent.parent / "local_data.json"
+        self.path = Path(db_path or os.environ.get("METER_MITRA_LOCAL_DB", str(default_path)))
+        if not self.path.exists():
+            self._write({"users": {}, "readings": {}, "tariffs": {}})
+
+    def _read(self) -> Dict[str, Any]:
+        with self.path.open("r", encoding="utf-8") as f:
+            return json.load(f)
+
+    def _write(self, data: Dict[str, Any]) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.path.open("w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+
+    def get_user(self, user_id: str) -> Optional[Dict[str, Any]]:
+        return self._read()["users"].get(user_id)
+
+    def list_users(self) -> List[Dict[str, Any]]:
+        return list(self._read()["users"].values())
+
+    def put_user(self, user: Dict[str, Any]) -> Dict[str, Any]:
+        data = self._read()
+        data["users"][user["userId"]] = user
+        self._write(data)
+        return user
+
+    def add_reading(self, reading: Dict[str, Any]) -> Dict[str, Any]:
+        data = self._read()
+        uid = reading["userId"]
+        items = data["readings"].get(uid, [])
+        items.append(reading)
+        items.sort(key=lambda r: r["timestamp"])
+        data["readings"][uid] = items
+        self._write(data)
+        return reading
+
+    def list_readings(self, user_id: str) -> List[Dict[str, Any]]:
+        items = self._read()["readings"].get(user_id, [])
+        return sorted(items, key=lambda r: r["timestamp"])
+
+    def get_tariff(self, connection_type: str = "SINGLE_PHASE") -> Dict[str, Any]:
+        key = f"MSEDCL_LT_I_B_{(connection_type or 'SINGLE_PHASE').upper()}"
+        tariffs = self._read().get("tariffs", {})
+        if key in tariffs:
+            return tariffs[key]
+        return get_default_tariff(connection_type)
+
+    def put_tariff(self, tariff: Dict[str, Any]) -> Dict[str, Any]:
+        data = self._read()
+        data.setdefault("tariffs", {})[tariff["tariffId"]] = tariff
+        self._write(data)
+        return tariff
+
+
+class DynamoStore:
+    """DynamoDB-backed store for AWS deployment."""
+
+    def __init__(self) -> None:
+        import boto3  # type: ignore
+
+        region = os.environ.get("AWS_REGION", "ap-south-1")
+        ddb = boto3.resource("dynamodb", region_name=region)
+        self.users_table = ddb.Table(os.environ["USERS_TABLE"])
+        self.readings_table = ddb.Table(os.environ["READINGS_TABLE"])
+        self.tariffs_table = ddb.Table(os.environ["TARIFFS_TABLE"])
+
+    def get_user(self, user_id: str) -> Optional[Dict[str, Any]]:
+        resp = self.users_table.get_item(Key={"userId": user_id})
+        item = resp.get("Item")
+        return _from_decimal(item) if item else None
+
+    def list_users(self) -> List[Dict[str, Any]]:
+        resp = self.users_table.scan()
+        return [_from_decimal(i) for i in resp.get("Items", [])]
+
+    def put_user(self, user: Dict[str, Any]) -> Dict[str, Any]:
+        self.users_table.put_item(Item=_to_decimal(user))
+        return user
+
+    def add_reading(self, reading: Dict[str, Any]) -> Dict[str, Any]:
+        self.readings_table.put_item(Item=_to_decimal(reading))
+        return reading
+
+    def list_readings(self, user_id: str) -> List[Dict[str, Any]]:
+        from boto3.dynamodb.conditions import Key  # type: ignore
+
+        resp = self.readings_table.query(
+            KeyConditionExpression=Key("userId").eq(user_id),
+            ScanIndexForward=True,
+        )
+        return [_from_decimal(i) for i in resp.get("Items", [])]
+
+    def get_tariff(self, connection_type: str = "SINGLE_PHASE") -> Dict[str, Any]:
+        from boto3.dynamodb.conditions import Key  # type: ignore
+
+        tariff_id = f"MSEDCL_LT_I_B_{(connection_type or 'SINGLE_PHASE').upper()}"
+        resp = self.tariffs_table.query(
+            KeyConditionExpression=Key("tariffId").eq(tariff_id),
+            ScanIndexForward=False,
+            Limit=1,
+        )
+        items = resp.get("Items", [])
+        if items:
+            return _from_decimal(items[0])
+        return get_default_tariff(connection_type)
+
+    def put_tariff(self, tariff: Dict[str, Any]) -> Dict[str, Any]:
+        self.tariffs_table.put_item(Item=_to_decimal(tariff))
+        return tariff
+
+
+def get_store():
+    """Return DynamoStore when configured via env vars, otherwise LocalJsonStore."""
+    if os.environ.get("USERS_TABLE") and os.environ.get("READINGS_TABLE") and os.environ.get("TARIFFS_TABLE"):
+        return DynamoStore()
+    return LocalJsonStore()

@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/api.ts","./src/main.tsx","./src/types.ts","./src/vite-env.d.ts","./src/components/alertpreview.tsx","./src/components/dashboard.tsx","./src/components/setupscreen.tsx","./src/components/snapmetermodal.tsx","./src/components/whattocut.tsx"],"version":"5.9.3"}

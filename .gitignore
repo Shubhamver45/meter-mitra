@@ -1,0 +1,10 @@
+.venv/
+node_modules/
+cdk.out/
+dist/
+backend/local_data.json
+__pycache__/
+*.pyc
+.env
+.env.*
+.DS_Store
