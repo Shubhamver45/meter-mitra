@@ -3,11 +3,12 @@ import { updateAppliances } from '../api';
 import type { DashboardResponse } from '../types';
 
 interface Props {
+  userId: string;
   data: DashboardResponse;
   onUpdated: (dashboard: DashboardResponse) => void;
 }
 
-export function WhatToCut({ data, onUpdated }: Props) {
+export function WhatToCut({ userId, data, onUpdated }: Props) {
   const [savingId, setSavingId] = useState<string | null>(null);
   const selected = data.user?.appliances || [];
   const cuts = data.whatToCut;
@@ -19,7 +20,7 @@ export function WhatToCut({ data, onUpdated }: Props) {
       : [...selected, id];
     setSavingId(id);
     try {
-      const updated = await updateAppliances(next);
+      const updated = await updateAppliances(userId, next);
       onUpdated(updated);
     } finally {
       setSavingId(null);

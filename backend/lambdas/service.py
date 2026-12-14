@@ -1,16 +1,16 @@
 """Shared API request handler used by AWS API Gateway Lambda and local dev server."""
 
-import json
 import math
 import os
 import uuid
-from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, Optional, Tuple
 
 from core.appliances import APPLIANCE_CATALOG, build_what_to_cut, compose_alert_messages
 from core.forecast import forecast_cycle, parse_iso_dt
 from core.ocr_parser import (
     RETAKE_KWH_MESSAGE,
+    lower_reading_message,
     validate_ocr_screen_reading,
     validate_reading_sanity,
 )
@@ -20,10 +20,21 @@ from lambdas.ocr_service import analyze_meter_photo
 
 
 DEFAULT_USER_ID = "demo-home"
+IST_TZ = timezone(timedelta(hours=5, minutes=30))
 
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def _today_dates(client_today: Optional[str] = None) -> set:
+    dates = {
+        datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+        datetime.now(IST_TZ).strftime("%Y-%m-%d"),
+    }
+    if client_today and isinstance(client_today, str):
+        dates.add(client_today.strip()[:10])
+    return dates
 
 
 def _compute_dashboard(user_id: str) -> Dict[str, Any]:
@@ -59,7 +70,7 @@ def _compute_dashboard(user_id: str) -> Dict[str, Any]:
     )
 
     appliances = user.get("appliances", ["ac", "geyser", "fridge"])
-    excess_for_cuts = slab_risk["excessUnits"] if slab_risk["isCrossingSlab"] else 0.0
+    excess_for_cuts = slab_risk["excessUnits"] if (forecast["forecastReady"] and slab_risk["isCrossingSlab"]) else 0.0
     cuts = build_what_to_cut(
         excess_units=excess_for_cuts,
         days_remaining=forecast["daysRemaining"],
@@ -138,27 +149,68 @@ def handle_request(
     if method == "POST" and clean_path == "/setup":
         try:
             baseline_reading = float(body["baselineReading"])
-            baseline_date = str(body["baselineDate"])
+            baseline_date = str(body["baselineDate"]).strip()
             parse_iso_dt(baseline_date)
         except (KeyError, ValueError, TypeError) as exc:
             return 400, {"error": f"Invalid baselineReading or baselineDate: {exc}"}
 
-        if baseline_reading < 0:
-            return 400, {"error": "baselineReading must be >= 0"}
+        if not math.isfinite(baseline_reading) or baseline_reading < 0:
+            return 400, {"error": "baselineReading must be a valid non-negative number."}
 
-        existing = store.get_user(user_id) or {}
+        existing = store.get_user(user_id)
+        baseline_changed = bool(
+            existing
+            and round(baseline_reading, 2) != round(float(existing.get("baselineReading", -1)), 2)
+        )
+
+        # Reject setup when baseline date is today and 'used so far' would exceed 50 units.
+        today_set = _today_dates(body.get("todayDate"))
+        if baseline_date[:10] in today_set:
+            used_so_far: Optional[float] = None
+            if body.get("usedSoFar") is not None:
+                try:
+                    used_so_far = float(body["usedSoFar"])
+                except (ValueError, TypeError):
+                    return 400, {"error": "usedSoFar must be a valid number."}
+            elif body.get("currentReading") is not None:
+                try:
+                    used_so_far = float(body["currentReading"]) - baseline_reading
+                except (ValueError, TypeError):
+                    return 400, {"error": "currentReading must be a valid number."}
+            elif existing and not baseline_changed:
+                existing_readings = store.list_readings(user_id)
+                if existing_readings:
+                    used_so_far = float(existing_readings[-1]["readingKwh"]) - baseline_reading
+
+            if used_so_far is not None and used_so_far > 50.0:
+                return 400, {
+                    "error": (
+                        "Used so far cannot be above 50 units when the setup date is today. "
+                        "Check your meter reading or select your last bill's reading date."
+                    )
+                }
+
+        if baseline_changed:
+            store.clear_readings(user_id)
+
+        existing_dict = existing or {}
         user = {
             "userId": user_id,
-            "householdName": str(body.get("householdName") or existing.get("householdName") or "My Home"),
+            "householdName": str(body.get("householdName") or existing_dict.get("householdName") or "My Home"),
             "baselineReading": round(baseline_reading, 2),
             "baselineDate": baseline_date,
             "connectionType": str(body.get("connectionType") or "SINGLE_PHASE").upper(),
             "cycleDays": int(body.get("cycleDays") or 30),
-            "appliances": body.get("appliances") or existing.get("appliances") or ["ac", "geyser", "fridge"],
-            "email": body.get("email") or existing.get("email") or "",
+            "appliances": body.get("appliances") or existing_dict.get("appliances") or ["ac", "geyser", "fridge"],
+            "email": body.get("email") or existing_dict.get("email") or "",
             "updatedAt": _utc_now_iso(),
         }
         store.put_user(user)
+        return 200, _compute_dashboard(user_id)
+
+    if method == "POST" and clean_path == "/reset":
+        store.delete_user(user_id)
+        store.clear_readings(user_id)
         return 200, _compute_dashboard(user_id)
 
     if method == "POST" and clean_path == "/appliances":
@@ -229,6 +281,21 @@ def handle_request(
             previous_reading=prev_reading,
             simulation_mode=simulation_mode,
         )
+        if ocr_result.get("uploadFailed"):
+            return 400, {
+                **ocr_result,
+                "error": ocr_result.get("error") or "Photo upload failed, please try again",
+                "previousReading": prev_reading,
+                "sanity": None,
+            }
+        if ocr_result.get("lowerThanPrevious"):
+            return 400, {
+                **ocr_result,
+                "error": ocr_result.get("error") or lower_reading_message(prev_reading or 0.0),
+                "previousReading": prev_reading,
+                "sanity": None,
+            }
+
         screen_error = validate_ocr_screen_reading(
             ocr_result.get("readingKwh"),
             prev_reading,
@@ -236,7 +303,7 @@ def handle_request(
         if not ocr_result.get("screen", {}).get("isKwhScreen") or screen_error:
             return 400, {
                 **ocr_result,
-                "error": RETAKE_KWH_MESSAGE,
+                "error": screen_error or RETAKE_KWH_MESSAGE,
                 "previousReading": prev_reading,
                 "sanity": None,
             }
@@ -313,14 +380,13 @@ def handle_request(
         return 200, {"alert": alert, "delivery": delivery}
 
     if method == "POST" and clean_path == "/demo/seed":
-        # Load a realistic 12-day Pune winter household scenario (geyser main load) crossing 100 units.
+        # Always seed under 'demo-home' so demo data never mixes with real browser user IDs.
+        demo_uid = DEFAULT_USER_ID
         now = datetime.now(timezone.utc)
         baseline_dt = now.replace(hour=9, minute=0, second=0, microsecond=0)
-        from datetime import timedelta
-
         start_dt = baseline_dt - timedelta(days=12)
         user = {
-            "userId": user_id,
+            "userId": demo_uid,
             "householdName": "Kulkarni Family (Pune · Winter)",
             "baselineReading": 4420.0,
             "baselineDate": start_dt.strftime("%Y-%m-%d"),
@@ -331,11 +397,7 @@ def handle_request(
             "updatedAt": _utc_now_iso(),
         }
         store.put_user(user)
-        # Clear previous demo readings if local store
-        if hasattr(store, "_read"):
-            data = store._read()
-            data["readings"][user_id] = []
-            store._write(data)
+        store.clear_readings(demo_uid)
         sample_snaps = [
             (3, 4430.5, "rekognition", 96.4),
             (7, 4445.0, "rekognition", 94.8),
@@ -346,7 +408,7 @@ def handle_request(
             ts = (start_dt + timedelta(days=day_offset)).isoformat().replace("+00:00", "Z")
             store.add_reading(
                 {
-                    "userId": user_id,
+                    "userId": demo_uid,
                     "timestamp": ts,
                     "readingId": f"demo-{day_offset}",
                     "readingKwh": val,
@@ -357,6 +419,6 @@ def handle_request(
                     "sanityOverride": False,
                 }
             )
-        return 200, _compute_dashboard(user_id)
+        return 200, _compute_dashboard(demo_uid)
 
     return 404, {"error": f"Unknown route: {method} {clean_path}"}

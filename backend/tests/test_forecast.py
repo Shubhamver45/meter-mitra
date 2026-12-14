@@ -4,7 +4,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from core.forecast import forecast_cycle
+from core.forecast import NEED_MORE_READINGS_MESSAGE, forecast_cycle
 
 
 class ForecastTests(unittest.TestCase):
@@ -37,6 +37,46 @@ class ForecastTests(unittest.TestCase):
         )
         self.assertFalse(result["forecastReady"])
         self.assertEqual(result["projectedUnits"], 0.0)
+        self.assertEqual(result["forecastMessage"], NEED_MORE_READINGS_MESSAGE)
+
+    def test_single_reading_not_ready_even_days_after_baseline(self):
+        result = forecast_cycle(
+            baseline_reading=1000.0,
+            baseline_date="2026-12-01",
+            readings=[{"readingKwh": 1015.0, "timestamp": "2026-12-05T12:00:00Z"}],
+            cycle_days=30,
+            now_iso="2026-12-05T12:00:00Z",
+        )
+        self.assertFalse(result["forecastReady"])
+        self.assertEqual(result["forecastMessage"], "Take another photo tomorrow to see your forecast")
+
+    def test_two_readings_under_20_hours_apart_not_ready(self):
+        result = forecast_cycle(
+            baseline_reading=1000.0,
+            baseline_date="2026-12-01",
+            readings=[
+                {"readingKwh": 1010.0, "timestamp": "2026-12-10T08:00:00Z"},
+                {"readingKwh": 1012.0, "timestamp": "2026-12-10T18:00:00Z"},
+            ],
+            cycle_days=30,
+            now_iso="2026-12-10T18:00:00Z",
+        )
+        self.assertFalse(result["forecastReady"])
+        self.assertEqual(result["forecastMessage"], "Take another photo tomorrow to see your forecast")
+
+    def test_two_readings_20_hours_apart_ready(self):
+        result = forecast_cycle(
+            baseline_reading=1000.0,
+            baseline_date="2026-12-01",
+            readings=[
+                {"readingKwh": 1010.0, "timestamp": "2026-12-10T08:00:00Z"},
+                {"readingKwh": 1015.0, "timestamp": "2026-12-11T04:00:00Z"},
+            ],
+            cycle_days=30,
+            now_iso="2026-12-11T04:00:00Z",
+        )
+        self.assertTrue(result["forecastReady"])
+        self.assertEqual(result["forecastMessage"], "")
 
 
 if __name__ == "__main__":

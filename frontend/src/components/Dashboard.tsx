@@ -56,7 +56,7 @@ export function Dashboard({ data }: Props) {
 
         {!forecast.forecastReady ? (
           <div className="banner banner-warn" style={{ marginTop: '0.9rem' }}>
-            Baseline set at <strong>{forecast.baselineReading} kWh</strong>. Snap your first meter photo after a day or two (or load the 12-day demo) to forecast this cycle.
+            {forecast.forecastMessage || 'Take another photo tomorrow to see your forecast'}
           </div>
         ) : (
           <>

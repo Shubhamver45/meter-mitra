@@ -293,6 +293,16 @@ body {
   background: var(--surface-muted);
 }
 
+.btn-danger {
+  background: var(--danger-soft);
+  color: var(--danger);
+  border-color: #fca5a5;
+}
+
+.btn-danger:hover {
+  background: #fecaca;
+}
+
 .btn-full {
   width: 100%;
 }

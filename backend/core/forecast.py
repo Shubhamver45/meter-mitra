@@ -4,6 +4,10 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 
+MIN_FORECAST_HOURS = 20.0
+NEED_MORE_READINGS_MESSAGE = "Take another photo tomorrow to see your forecast"
+
+
 def parse_iso_dt(value: str) -> datetime:
     """Parse ISO-8601 date or datetime string into an aware UTC datetime."""
     text = value.strip()
@@ -35,21 +39,27 @@ def forecast_cycle(
     latest_reading = float(baseline_reading)
     latest_dt = start_dt
     points = [{"reading": float(baseline_reading), "dt": start_dt}]
+    reading_dts: List[datetime] = []
     for item in ordered:
-        points.append(
-            {
-                "reading": float(item["readingKwh"]),
-                "dt": parse_iso_dt(item["timestamp"]),
-            }
-        )
+        dt = parse_iso_dt(item["timestamp"])
+        points.append({"reading": float(item["readingKwh"]), "dt": dt})
+        reading_dts.append(dt)
         latest_reading = float(item["readingKwh"])
-        latest_dt = parse_iso_dt(item["timestamp"])
+        latest_dt = dt
 
     units_used_so_far = max(0.0, latest_reading - float(baseline_reading))
     elapsed_days = max(0.0, (latest_dt - start_dt).total_seconds() / 86400.0)
     calendar_elapsed = max(0.0, (now_dt - start_dt).total_seconds() / 86400.0)
     effective_elapsed = max(elapsed_days, calendar_elapsed)
     days_remaining = max(0, int(round(cycle_days - effective_elapsed)))
+
+    # Require at least two confirmed readings at least 20 hours apart.
+    readings_span_hours = (
+        (reading_dts[-1] - reading_dts[0]).total_seconds() / 3600.0
+        if len(reading_dts) >= 2
+        else 0.0
+    )
+    has_enough_readings = len(ordered) >= 2 and readings_span_hours >= MIN_FORECAST_HOURS
 
     # Build interval rates while damping sub-6-hour snapshots into cumulative progress.
     intervals: List[Dict[str, float]] = []
@@ -67,7 +77,7 @@ def forecast_cycle(
             )
             anchor = point
 
-    if intervals:
+    if has_enough_readings and intervals:
         # Linear recency weights (1, 2, ..., n) scaled slightly by interval duration.
         weighted_sum = 0.0
         total_weight = 0.0
@@ -77,20 +87,30 @@ def forecast_cycle(
             total_weight += weight
         weighted_daily_rate = weighted_sum / total_weight if total_weight > 0 else 0.0
         forecast_ready = True
-    elif elapsed_days >= 0.25 and units_used_so_far > 0:
+        forecast_message = ""
+    elif has_enough_readings and elapsed_days >= 0.25 and units_used_so_far >= 0:
         weighted_daily_rate = units_used_so_far / elapsed_days
         forecast_ready = True
+        forecast_message = ""
     else:
         weighted_daily_rate = 0.0
         forecast_ready = False
+        forecast_message = NEED_MORE_READINGS_MESSAGE
 
-    projected_units = units_used_so_far + (weighted_daily_rate * days_remaining)
+    projected_units = (
+        units_used_so_far + (weighted_daily_rate * days_remaining)
+        if forecast_ready
+        else 0.0
+    )
     simple_avg_rate = (
-        units_used_so_far / elapsed_days if elapsed_days >= 0.25 else weighted_daily_rate
+        units_used_so_far / elapsed_days
+        if forecast_ready and elapsed_days >= 0.25
+        else weighted_daily_rate
     )
 
     return {
         "forecastReady": forecast_ready,
+        "forecastMessage": forecast_message,
         "baselineReading": round(float(baseline_reading), 2),
         "latestReading": round(latest_reading, 2),
         "unitsUsedSoFar": round(units_used_so_far, 2),

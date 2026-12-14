@@ -16,8 +16,10 @@ from core.ocr_parser import (
 
 class OcrParserTests(unittest.TestCase):
     def test_detects_non_kwh_screen(self):
-        screen = classify_meter_screen(["2026-12-10", "MD 2.45 kW"])
-        self.assertFalse(screen["isKwhScreen"])
+        for label in ("MD 2.45 kW", "4470.5 kVAh", "PF 0.98", "4.2 kW", "4470.5"):
+            screen = classify_meter_screen([label])
+            self.assertFalse(screen["isKwhScreen"], msg=f"Expected rejection for {label}")
+            self.assertEqual(screen["message"], RETAKE_KWH_MESSAGE)
 
     def test_extracts_kwh_reading(self):
         res = extract_candidate_reading(
@@ -29,6 +31,25 @@ class OcrParserTests(unittest.TestCase):
         )
         self.assertEqual(res["readingKwh"], 4518.0)
         self.assertFalse(res["needsFallback"])
+
+    def test_rejects_missing_or_far_kwh_label(self):
+        missing = extract_candidate_reading(
+            [{"text": "4470.5", "confidence": 99.0}],
+            previous_reading=4469.0,
+        )
+        self.assertIsNone(missing["readingKwh"])
+        self.assertFalse(missing["screen"]["isKwhScreen"])
+        self.assertEqual(missing["screen"]["message"], RETAKE_KWH_MESSAGE)
+
+        far = extract_candidate_reading(
+            [
+                {"text": "4470.5", "confidence": 99.0, "box": {"Left": 0.2, "Top": 0.2, "Width": 0.3, "Height": 0.1}},
+                {"text": "kWh", "confidence": 98.0, "box": {"Left": 0.2, "Top": 0.85, "Width": 0.1, "Height": 0.05}},
+            ],
+            previous_reading=4469.0,
+        )
+        self.assertIsNone(far["readingKwh"])
+        self.assertFalse(far["screen"]["isKwhScreen"])
 
     def test_rejects_time_15_12_against_4469(self):
         self.assertTrue(is_date_or_time_token("15.12"))
@@ -65,18 +86,28 @@ class OcrParserTests(unittest.TestCase):
         self.assertTrue(res["screen"]["isKwhScreen"])
         self.assertFalse(res["needsFallback"])
 
-    def test_rejects_over_50_units_or_lower_even_high_confidence(self):
+    def test_rejects_over_50_units_even_high_confidence(self):
         high = extract_candidate_reading(
-            [{"text": "4530", "confidence": 99.8}],
+            [{"text": "kWh", "confidence": 99.0}, {"text": "4530", "confidence": 99.8}],
             previous_reading=4469.0,
         )
         self.assertIsNone(high["readingKwh"])
         self.assertFalse(high["screen"]["isKwhScreen"])
         self.assertEqual(high["screen"]["message"], RETAKE_KWH_MESSAGE)
-
-        self.assertEqual(validate_ocr_screen_reading(4460.0, 4469.0), RETAKE_KWH_MESSAGE)
         self.assertEqual(validate_ocr_screen_reading(4525.0, 4469.0), RETAKE_KWH_MESSAGE)
         self.assertIsNone(validate_ocr_screen_reading(4470.5, 4469.0))
+
+    def test_lower_reading_returns_specific_message_not_kwh_message(self):
+        res = extract_candidate_reading(
+            [{"text": "kWh", "confidence": 98.0}, {"text": "4460", "confidence": 98.0}],
+            previous_reading=4469.0,
+        )
+        self.assertTrue(res["lowerThanPrevious"])
+        self.assertEqual(
+            res["errorMessage"],
+            "This reading is lower than your last one (4469). Check the number or edit your setup.",
+        )
+        self.assertNotIn("kVAh", res["errorMessage"])
 
     def test_sanity_catches_missing_decimal_jump(self):
         check = validate_reading_sanity(
@@ -95,6 +126,10 @@ class OcrParserTests(unittest.TestCase):
             days_since_previous=3.0,
         )
         self.assertFalse(check["valid"])
+        self.assertEqual(
+            check["errors"][0],
+            "This reading is lower than your last one (4500). Check the number or edit your setup.",
+        )
 
 
 if __name__ == "__main__":

@@ -61,6 +61,11 @@ class LocalJsonStore:
         self._write(data)
         return user
 
+    def delete_user(self, user_id: str) -> None:
+        data = self._read()
+        data.get("users", {}).pop(user_id, None)
+        self._write(data)
+
     def add_reading(self, reading: Dict[str, Any]) -> Dict[str, Any]:
         data = self._read()
         uid = reading["userId"]
@@ -74,6 +79,11 @@ class LocalJsonStore:
     def list_readings(self, user_id: str) -> List[Dict[str, Any]]:
         items = self._read()["readings"].get(user_id, [])
         return sorted(items, key=lambda r: r["timestamp"])
+
+    def clear_readings(self, user_id: str) -> None:
+        data = self._read()
+        data.get("readings", {}).pop(user_id, None)
+        self._write(data)
 
     def get_tariff(self, connection_type: str = "SINGLE_PHASE") -> Dict[str, Any]:
         key = f"MSEDCL_LT_I_B_{(connection_type or 'SINGLE_PHASE').upper()}"
@@ -114,6 +124,9 @@ class DynamoStore:
         self.users_table.put_item(Item=_to_decimal(user))
         return user
 
+    def delete_user(self, user_id: str) -> None:
+        self.users_table.delete_item(Key={"userId": user_id})
+
     def add_reading(self, reading: Dict[str, Any]) -> Dict[str, Any]:
         self.readings_table.put_item(Item=_to_decimal(reading))
         return reading
@@ -126,6 +139,14 @@ class DynamoStore:
             ScanIndexForward=True,
         )
         return [_from_decimal(i) for i in resp.get("Items", [])]
+
+    def clear_readings(self, user_id: str) -> None:
+        items = self.list_readings(user_id)
+        if not items:
+            return
+        with self.readings_table.batch_writer() as batch:
+            for item in items:
+                batch.delete_item(Key={"userId": user_id, "timestamp": item["timestamp"]})
 
     def get_tariff(self, connection_type: str = "SINGLE_PHASE") -> Dict[str, Any]:
         from boto3.dynamodb.conditions import Key  # type: ignore

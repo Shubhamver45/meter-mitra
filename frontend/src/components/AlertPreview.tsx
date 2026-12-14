@@ -3,10 +3,11 @@ import { sendTestAlert } from '../api';
 import type { DashboardResponse } from '../types';
 
 interface Props {
+  userId: string;
   data: DashboardResponse;
 }
 
-export function AlertPreview({ data }: Props) {
+export function AlertPreview({ userId, data }: Props) {
   const [email, setEmail] = useState(data.user?.email || '');
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
@@ -19,7 +20,7 @@ export function AlertPreview({ data }: Props) {
     setSending(true);
     setStatusMsg(null);
     try {
-      const res = await sendTestAlert(email.trim() || undefined);
+      const res = await sendTestAlert(userId, email.trim() || undefined);
       setStatusMsg(
         res.delivery.delivered
           ? `Sent via AWS SNS (MessageId: ${res.delivery.messageId || 'ok'}).`

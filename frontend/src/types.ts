@@ -41,6 +41,7 @@ export interface SlabRisk {
 
 export interface Forecast {
   forecastReady: boolean;
+  forecastMessage?: string;
   baselineReading: number;
   latestReading: number;
   unitsUsedSoFar: number;

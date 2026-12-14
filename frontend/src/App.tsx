@@ -1,5 +1,10 @@
-import { useEffect, useState } from 'react';
-import { fetchDashboard, seedDemoScenario } from './api';
+import { useEffect, useMemo, useState } from 'react';
+import {
+  DEMO_USER_ID,
+  fetchDashboard,
+  getOrCreateRealUserId,
+  seedDemoScenario,
+} from './api';
 import { AlertPreview } from './components/AlertPreview';
 import { Dashboard } from './components/Dashboard';
 import { SetupScreen } from './components/SetupScreen';
@@ -8,6 +13,8 @@ import { WhatToCut } from './components/WhatToCut';
 import type { DashboardResponse } from './types';
 
 export default function App() {
+  const realUserId = useMemo(() => getOrCreateRealUserId(), []);
+  const [activeUserId, setActiveUserId] = useState<string>(realUserId);
   const [dashboard, setDashboard] = useState<DashboardResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [editingSetup, setEditingSetup] = useState(false);
@@ -15,17 +22,20 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    fetchDashboard()
+    setLoading(true);
+    setError(null);
+    fetchDashboard(activeUserId)
       .then((res) => setDashboard(res))
       .catch((err) => setError(err instanceof Error ? err.message : 'Unable to reach API'))
       .finally(() => setLoading(false));
-  }, []);
+  }, [activeUserId]);
 
   async function handleLoadDemo() {
     setLoading(true);
     setError(null);
     try {
       const res = await seedDemoScenario();
+      setActiveUserId(DEMO_USER_ID);
       setDashboard(res);
       setEditingSetup(false);
     } catch (err) {
@@ -35,6 +45,12 @@ export default function App() {
     }
   }
 
+  function handleExitDemo() {
+    setEditingSetup(false);
+    setActiveUserId(realUserId);
+  }
+
+  const isDemoMode = activeUserId === DEMO_USER_ID;
   const latestReading = dashboard?.forecast?.latestReading;
 
   return (
@@ -50,9 +66,15 @@ export default function App() {
           </div>
         </div>
         <div className="topbar-actions">
-          <button type="button" className="btn btn-secondary btn-sm" onClick={handleLoadDemo}>
-            Load Demo
-          </button>
+          {isDemoMode ? (
+            <button type="button" className="btn btn-secondary btn-sm" onClick={handleExitDemo}>
+              Exit Demo
+            </button>
+          ) : (
+            <button type="button" className="btn btn-secondary btn-sm" onClick={handleLoadDemo}>
+              Load Demo
+            </button>
+          )}
           {dashboard?.setupComplete && (
             <button
               type="button"
@@ -66,6 +88,12 @@ export default function App() {
       </header>
 
       <main>
+        {isDemoMode && (
+          <div className="banner banner-warn" style={{ marginTop: 0 }}>
+            Viewing sample demo (<strong>demo-home</strong>). Your real meter data stays separate.
+          </div>
+        )}
+
         {error && (
           <div className="banner banner-danger" role="alert">
             {error}
@@ -78,9 +106,14 @@ export default function App() {
           </section>
         ) : !dashboard?.setupComplete || editingSetup ? (
           <SetupScreen
+            userId={activeUserId}
             initialUser={dashboard?.user}
             onComplete={(updated) => {
               setDashboard(updated);
+              setEditingSetup(false);
+            }}
+            onReset={(resetDash) => {
+              setDashboard(resetDash);
               setEditingSetup(false);
             }}
             onCancel={dashboard?.setupComplete ? () => setEditingSetup(false) : undefined}
@@ -88,8 +121,8 @@ export default function App() {
         ) : (
           <>
             <Dashboard data={dashboard} />
-            <WhatToCut data={dashboard} onUpdated={setDashboard} />
-            <AlertPreview data={dashboard} />
+            <WhatToCut userId={activeUserId} data={dashboard} onUpdated={setDashboard} />
+            <AlertPreview userId={activeUserId} data={dashboard} />
           </>
         )}
       </main>
@@ -103,6 +136,7 @@ export default function App() {
       )}
 
       <SnapMeterModal
+        userId={activeUserId}
         open={snapOpen}
         previousReading={latestReading}
         onClose={() => setSnapOpen(false)}

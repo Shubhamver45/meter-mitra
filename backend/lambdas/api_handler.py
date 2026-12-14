@@ -3,6 +3,7 @@
 import json
 import logging
 import sys
+import uuid
 from pathlib import Path
 from typing import Any, Dict
 
@@ -50,13 +51,15 @@ def handler(event: Dict[str, Any], _context: Any) -> Dict[str, Any]:
     try:
         status, payload = handle_request(method, raw_path, query=query, body=body_obj)
     except Exception:
-        logger.exception("Unhandled error processing %s %s", method, raw_path)
+        error_code = f"MM-{uuid.uuid4().hex[:6].upper()}"
+        logger.exception("Unhandled error [%s] processing %s %s", error_code, method, raw_path)
         return {
-            "statusCode": 400,
+            "statusCode": 500,
             "headers": CORS_HEADERS,
             "body": json.dumps(
                 {
-                    "error": "Could not process that meter reading. Please verify the display shows kWh and try again."
+                    "error": f"Something went wrong on our side (code: {error_code}).",
+                    "errorCode": error_code,
                 }
             ),
         }

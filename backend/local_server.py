@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import sys
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -46,9 +47,11 @@ class MeterMitraHandler(BaseHTTPRequestHandler):
         try:
             status, payload = handle_request("GET", path, query=query)
         except Exception:
-            logger.exception("Unhandled error processing GET %s", path)
-            status, payload = 400, {
-                "error": "Could not process that request. Please verify your meter input and try again."
+            error_code = f"MM-{uuid.uuid4().hex[:6].upper()}"
+            logger.exception("Unhandled error [%s] processing GET %s", error_code, path)
+            status, payload = 500, {
+                "error": f"Something went wrong on our side (code: {error_code}).",
+                "errorCode": error_code,
             }
         self._send_json(status, payload)
 
@@ -66,9 +69,11 @@ class MeterMitraHandler(BaseHTTPRequestHandler):
         try:
             status, payload = handle_request("POST", path, query=query, body=body)
         except Exception:
-            logger.exception("Unhandled error processing POST %s", path)
-            status, payload = 400, {
-                "error": "Could not process that meter reading. Please verify the display shows kWh and try again."
+            error_code = f"MM-{uuid.uuid4().hex[:6].upper()}"
+            logger.exception("Unhandled error [%s] processing POST %s", error_code, path)
+            status, payload = 500, {
+                "error": f"Something went wrong on our side (code: {error_code}).",
+                "errorCode": error_code,
             }
         self._send_json(status, payload)
 

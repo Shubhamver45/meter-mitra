@@ -3,13 +3,14 @@ import { confirmMeterReading, uploadAndAnalyzeMeter } from '../api';
 import type { AnalyzeMeterResponse, DashboardResponse } from '../types';
 
 interface Props {
+  userId: string;
   open: boolean;
   previousReading?: number;
   onClose: () => void;
   onSaved: (dashboard: DashboardResponse) => void;
 }
 
-export function SnapMeterModal({ open, previousReading, onClose, onSaved }: Props) {
+export function SnapMeterModal({ userId, open, previousReading, onClose, onSaved }: Props) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [s3Key, setS3Key] = useState<string>('');
@@ -46,7 +47,7 @@ export function SnapMeterModal({ open, previousReading, onClose, onSaved }: Prop
     setError(null);
     setOverrideConfirmed(false);
     try {
-      const { s3Key: key, analysis: res } = await uploadAndAnalyzeMeter(file, simMode);
+      const { s3Key: key, analysis: res } = await uploadAndAnalyzeMeter(userId, file, simMode);
       setS3Key(key);
       setAnalysis(res);
       if (res.readingKwh !== null && res.readingKwh !== undefined) {
@@ -79,7 +80,7 @@ export function SnapMeterModal({ open, previousReading, onClose, onSaved }: Prop
     }
     if (previousReading !== undefined && numeric < previousReading) {
       setError(
-        `Reading (${numeric}) cannot be lower than your last reading (${previousReading}). Check if the meter showed kW or an old screen.`,
+        `This reading is lower than your last one (${previousReading}). Check the number or edit your setup.`,
       );
       return;
     }
@@ -87,7 +88,7 @@ export function SnapMeterModal({ open, previousReading, onClose, onSaved }: Prop
     setSaving(true);
     setError(null);
     try {
-      const updated = await confirmMeterReading({
+      const updated = await confirmMeterReading(userId, {
         readingKwh: numeric,
         s3Key,
         ocrProvider: analysis?.provider || 'manual',
