@@ -52,9 +52,10 @@ def run_daily_check() -> List[Dict[str, Any]]:
             connection_type=conn_type,
         )
         cuts = build_what_to_cut(
-            excess_units=slab_risk["excessUnits"] if slab_risk["isCrossingSlab"] else 0.0,
+            excess_units=slab_risk["excessUnits"] if (forecast["forecastReady"] and slab_risk["isCrossingSlab"]) else 0.0,
             days_remaining=forecast["daysRemaining"],
-            selected_appliances=user.get("appliances", ["ac", "geyser"]),
+            selected_appliances=user.get("appliances") if user.get("appliances") is not None else [],
+            forecast_ready=forecast["forecastReady"],
         )
         alert = compose_alert_messages(
             household_name=user.get("householdName", "Your Home"),

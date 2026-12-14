@@ -69,12 +69,13 @@ def _compute_dashboard(user_id: str) -> Dict[str, Any]:
         connection_type=conn_type,
     )
 
-    appliances = user.get("appliances", ["ac", "geyser", "fridge"])
+    appliances = user.get("appliances") if user.get("appliances") is not None else []
     excess_for_cuts = slab_risk["excessUnits"] if (forecast["forecastReady"] and slab_risk["isCrossingSlab"]) else 0.0
     cuts = build_what_to_cut(
         excess_units=excess_for_cuts,
         days_remaining=forecast["daysRemaining"],
         selected_appliances=appliances,
+        forecast_ready=forecast["forecastReady"],
     )
 
     alert_preview = compose_alert_messages(
@@ -194,6 +195,15 @@ def handle_request(
             store.clear_readings(user_id)
 
         existing_dict = existing or {}
+        default_appliances = (
+            body["appliances"]
+            if "appliances" in body and body["appliances"] is not None
+            else (
+                existing_dict["appliances"]
+                if "appliances" in existing_dict and existing_dict["appliances"] is not None
+                else []
+            )
+        )
         user = {
             "userId": user_id,
             "householdName": str(body.get("householdName") or existing_dict.get("householdName") or "My Home"),
@@ -201,7 +211,7 @@ def handle_request(
             "baselineDate": baseline_date,
             "connectionType": str(body.get("connectionType") or "SINGLE_PHASE").upper(),
             "cycleDays": int(body.get("cycleDays") or 30),
-            "appliances": body.get("appliances") or existing_dict.get("appliances") or ["ac", "geyser", "fridge"],
+            "appliances": default_appliances,
             "email": body.get("email") or existing_dict.get("email") or "",
             "updatedAt": _utc_now_iso(),
         }

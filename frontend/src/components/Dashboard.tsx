@@ -39,15 +39,19 @@ export function Dashboard({ data }: Props) {
           </h2>
           <span
             className={`pill ${
-              risk.isCrossingSlab
-                ? 'pill-danger'
-                : risk.severity === 'medium'
-                  ? 'pill-warn'
-                  : 'pill-safe'
+              !forecast.forecastReady
+                ? 'pill-warn'
+                : risk.isCrossingSlab
+                  ? 'pill-danger'
+                  : risk.severity === 'medium'
+                    ? 'pill-warn'
+                    : 'pill-safe'
             }`}
           >
             {!forecast.forecastReady
-              ? 'Needs First Snap'
+              ? forecast.readingCount > 0 || readings.length > 0
+                ? "Waiting for tomorrow's snap"
+                : 'Needs First Snap'
               : risk.isCrossingSlab
                 ? `Crossing ${targetLimit.toFixed(0)}-unit slab (+${risk.excessUnits.toFixed(0)})`
                 : `Within ${targetLimit.toFixed(0)}-unit slab`}

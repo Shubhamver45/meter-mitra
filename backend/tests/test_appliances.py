@@ -37,6 +37,24 @@ class ApplianceTests(unittest.TestCase):
         self.assertIn("135", msg["englishBody"])
         self.assertIn("युनिट", msg["marathiBody"])
 
+    def test_no_on_track_message_until_forecast_exists(self):
+        pending = build_what_to_cut(
+            excess_units=0.0,
+            days_remaining=20,
+            selected_appliances=[],
+            forecast_ready=False,
+        )
+        self.assertFalse(pending["needsCut"])
+        self.assertNotIn("On track", pending["headline"])
+
+        ready_ok = build_what_to_cut(
+            excess_units=0.0,
+            days_remaining=20,
+            selected_appliances=[],
+            forecast_ready=True,
+        )
+        self.assertIn("On track", ready_ok["headline"])
+
 
 if __name__ == "__main__":
     unittest.main()

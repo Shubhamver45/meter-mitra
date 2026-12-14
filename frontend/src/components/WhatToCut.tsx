@@ -51,23 +51,35 @@ export function WhatToCut({ userId, data, onUpdated }: Props) {
         </div>
       </fieldset>
 
-      {cuts && cuts.needsCut ? (
+      {!data.forecast?.forecastReady ? (
+        <p className="hint" style={{ margin: 0 }}>
+          {cuts?.headline || 'Tick the appliances in your home. Suggestions appear once your forecast is ready.'}
+        </p>
+      ) : cuts && cuts.needsCut ? (
         <>
           <div className="banner banner-warn">
             To stay within your slab, trim <strong>{cuts.dailyUnitsToCut.toFixed(2)} units/day</strong> over the remaining{' '}
             <strong>{data.forecast?.daysRemaining} days</strong>:
           </div>
-          <p className="hint" style={{ margin: '0.35rem 0 0', fontWeight: 600 }}>
-            Any one of these is enough
-          </p>
-          <ul className="cut-list">
-            {cuts.recommendations.map((rec) => (
-              <li key={rec.applianceId} className="cut-item">
-                <strong>{rec.text}</strong>
-                <span className="cut-mr">{rec.marathiText}</span>
-              </li>
-            ))}
-          </ul>
+          {cuts.recommendations.length > 0 ? (
+            <>
+              <p className="hint" style={{ margin: '0.35rem 0 0', fontWeight: 600 }}>
+                Any one of these is enough
+              </p>
+              <ul className="cut-list">
+                {cuts.recommendations.map((rec) => (
+                  <li key={rec.applianceId} className="cut-item">
+                    <strong>{rec.text}</strong>
+                    <span className="cut-mr">{rec.marathiText}</span>
+                  </li>
+                ))}
+              </ul>
+            </>
+          ) : (
+            <p className="hint" style={{ margin: 0 }}>
+              {cuts.headline}
+            </p>
+          )}
         </>
       ) : (
         <div className="banner banner-safe">

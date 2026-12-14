@@ -42,7 +42,10 @@ class ServiceFlowTests(unittest.TestCase):
         )
         self.assertEqual(status, 200)
         self.assertTrue(dash["setupComplete"])
+        self.assertEqual(dash["user"]["appliances"], ["ac", "geyser"])
         self.assertFalse(dash["forecast"]["forecastReady"])
+        self.assertEqual(dash["forecast"]["readingCount"], 0)
+        self.assertNotIn("On track", dash["whatToCut"]["headline"])
         self.assertEqual(
             dash["forecast"]["forecastMessage"],
             "Take another photo tomorrow to see your forecast",
@@ -87,6 +90,8 @@ class ServiceFlowTests(unittest.TestCase):
         )
         self.assertEqual(status, 200)
         self.assertFalse(dash1["forecast"]["forecastReady"])
+        self.assertEqual(dash1["forecast"]["readingCount"], 1)
+        self.assertNotIn("On track", dash1["whatToCut"]["headline"])
         self.assertEqual(
             dash1["forecast"]["forecastMessage"],
             "Take another photo tomorrow to see your forecast",
@@ -380,6 +385,36 @@ class ServiceFlowTests(unittest.TestCase):
         self.assertTrue(body.get("errorCode", "").startswith("MM-"))
         self.assertNotIn("kVAh", body["error"])
         self.assertTrue(any("RuntimeError: boom" in line for line in logs.output))
+
+    def test_new_setup_defaults_appliances_unticked_and_waits_for_forecast(self):
+        status, dash = handle_request(
+            "POST",
+            "/setup",
+            body={
+                "userId": "fresh-home",
+                "householdName": "Fresh Home",
+                "baselineReading": 3000.0,
+                "baselineDate": "2026-12-01",
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(dash["user"]["appliances"], [])
+        self.assertEqual(dash["forecast"]["readingCount"], 0)
+        self.assertNotIn("On track", dash["whatToCut"]["headline"])
+
+        status, after_one = handle_request(
+            "POST",
+            "/readings",
+            body={
+                "userId": "fresh-home",
+                "readingKwh": 3004.0,
+                "timestamp": "2026-12-10T10:00:00Z",
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertFalse(after_one["forecast"]["forecastReady"])
+        self.assertEqual(after_one["forecast"]["readingCount"], 1)
+        self.assertNotIn("On track", after_one["whatToCut"]["headline"])
 
 
 if __name__ == "__main__":

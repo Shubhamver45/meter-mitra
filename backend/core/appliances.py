@@ -52,11 +52,23 @@ def build_what_to_cut(
     excess_units: float,
     days_remaining: int,
     selected_appliances: List[str],
+    forecast_ready: bool = True,
 ) -> Dict[str, Any]:
     """Convert excess projected units into plain-language daily appliance actions."""
+    if not forecast_ready:
+        return {
+            "needsCut": False,
+            "forecastReady": False,
+            "excessUnits": 0.0,
+            "dailyUnitsToCut": 0.0,
+            "headline": "Tick the appliances in your home. Suggestions appear once your forecast is ready.",
+            "recommendations": [],
+        }
+
     if excess_units <= 0 or days_remaining <= 0:
         return {
             "needsCut": False,
+            "forecastReady": True,
             "excessUnits": 0.0,
             "dailyUnitsToCut": 0.0,
             "headline": "On track — no appliance cuts needed right now.",
@@ -66,7 +78,14 @@ def build_what_to_cut(
     daily_units_to_cut = excess_units / max(1, days_remaining)
     chosen = [a for a in selected_appliances if a in APPLIANCE_CATALOG]
     if not chosen:
-        chosen = ["ac", "geyser"]
+        return {
+            "needsCut": True,
+            "forecastReady": True,
+            "excessUnits": round(excess_units, 2),
+            "dailyUnitsToCut": round(daily_units_to_cut, 2),
+            "headline": "Tick at least one appliance above to see daily cut suggestions.",
+            "recommendations": [],
+        }
 
     recommendations: List[Dict[str, Any]] = []
     remaining_daily_cut = daily_units_to_cut
@@ -117,6 +136,7 @@ def build_what_to_cut(
     primary = recommendations[0]["text"] if recommendations else "Reduce peak heavy appliance hours."
     return {
         "needsCut": True,
+        "forecastReady": True,
         "excessUnits": round(excess_units, 2),
         "dailyUnitsToCut": round(daily_units_to_cut, 2),
         "headline": primary,

@@ -8,7 +8,7 @@ MODE="${1:-local}"
 case "$MODE" in
   aws)
     cd "$ROOT_DIR/frontend"
-    VITE_API_BASE_URL="https://o9vc1er1yh.execute-api.ap-south-1.amazonaws.com" npm run dev
+    VITE_API_BASE_URL="https://6ywuj3hso1.execute-api.ap-south-1.amazonaws.com" npm run dev
     ;;
   local)
     python3 "$ROOT_DIR/backend/local_server.py" &
