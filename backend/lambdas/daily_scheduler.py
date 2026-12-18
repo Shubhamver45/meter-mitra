@@ -1,4 +1,4 @@
-"""EventBridge Scheduler daily job: recalculate projections and send SNS alerts."""
+"""EventBridge Scheduler daily job: recalculate projections for all users/meters and send SNS alerts."""
 
 import json
 import os
@@ -31,6 +31,8 @@ def run_daily_check() -> List[Dict[str, Any]]:
     results: List[Dict[str, Any]] = []
 
     for user in store.list_users():
+        if user.get("recordType") == "ACCOUNT" or "baselineReading" not in user:
+            continue
         uid = user["userId"]
         readings = store.list_readings(uid)
         conn_type = user.get("connectionType", "SINGLE_PHASE")
@@ -58,7 +60,7 @@ def run_daily_check() -> List[Dict[str, Any]]:
             forecast_ready=forecast["forecastReady"],
         )
         alert = compose_alert_messages(
-            household_name=user.get("householdName", "Your Home"),
+            household_name=user.get("householdName", "Your Meter"),
             forecast=forecast,
             slab_risk=slab_risk,
             cuts=cuts,
@@ -66,14 +68,16 @@ def run_daily_check() -> List[Dict[str, Any]]:
 
         last_ts = readings[-1]["timestamp"] if readings else user["baselineDate"]
         days_since_snap = (now - parse_iso_dt(last_ts)).total_seconds() / 86400.0
-        should_notify = slab_risk["isCrossingSlab"] or days_since_snap >= 3.0
+        should_notify = (forecast["forecastReady"] and slab_risk["isCrossingSlab"]) or days_since_snap >= 3.0
 
         published = False
-        if should_notify and sns and topic_arn:
+        user_email = str(user.get("email") or "").strip().lower()
+        if should_notify and sns and topic_arn and user_email:
             sns.publish(
                 TopicArn=topic_arn,
                 Subject=alert["subject"][:100],
                 Message=f"{alert['englishBody']}\n\n---\n{alert['marathiBody']}",
+                MessageAttributes={"targetEmail": {"DataType": "String", "StringValue": user_email}},
             )
             published = True
 

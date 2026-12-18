@@ -54,6 +54,16 @@ class TariffTests(unittest.TestCase):
         self.assertEqual(risk["excessUnits"], 28.0)
         self.assertGreater(risk["potentialSavingsInr"], 300.0)
 
+    def test_commercial_office_lt_ii_tariff(self):
+        bill = calculate_bill(250, cycle_days=30, connection_type="COMMERCIAL_LT_II")
+        # Energy: 200*8.90 + 50*12.10 = 1780 + 605 = 2385
+        # Wheeling: 250*1.60 = 400, Fixed: 520, Duty 21% on energy: 500.85 -> 3805.85
+        self.assertEqual(bill["fixedCharge"], 520.0)
+        self.assertEqual(bill["energyCharge"], 2385.0)
+        self.assertEqual(bill["electricityDutyPct"], 21.0)
+        self.assertAlmostEqual(bill["electricityDuty"], 500.85, places=2)
+        self.assertAlmostEqual(bill["totalEstimatedBill"], 3805.85, places=2)
+
 
 if __name__ == "__main__":
     unittest.main()

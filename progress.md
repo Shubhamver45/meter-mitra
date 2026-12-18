@@ -1,14 +1,17 @@
 # Meter Mitra Progress
 
 ## Completed
-- Deep research on MSEDCL Case No. 75 of 2025 / March 25, 2026 tariff structure, 7-segment LCD OCR pitfalls, AWS `ap-south-1` availability, and India DLT SMS constraints.
-- Backend core (`backend/core/`): MSEDCL telescopic + pro-rata tariff calculator, recency-weighted forecast engine, appliance cut recommender + EN/MR alert composer, cycling-screen classifier & sanity rules, DynamoDB + local JSON storage abstraction.
-- Backend Lambdas & local server (`backend/lambdas/`, `backend/local_server.py`, `backend/seed_tariffs.py`).
-- AWS CDK stack (`infra/`): S3, 3 DynamoDB tables, API Lambda + HTTP API, EventBridge daily rule, SNS topic.
-- Mobile-first PWA frontend (`frontend/`): 30-sec setup, native `<dialog>` Snap Meter modal with LCD guide & OCR confidence/sanity checks, Dashboard, What to Cut, Alert Preview.
+- **Multi-User & Multi-Meter Architecture (100+ Users, Zero Demo Data):**
+  - Salted PBKDF2-HMAC-SHA256 PIN auth + signed 30-day HMAC-SHA256 session tokens (`backend/core/auth.py`).
+  - Removed all demo endpoints, fake OCR simulations, and demo UI buttons.
+  - Per-account multi-meter support (`Home` / Residential LT-I 1-Phase & 3-Phase + `Office` / Commercial LT-II with 21% electricity duty) in `backend/lambdas/service.py`, `backend/core/storage.py`, `backend/core/tariff.py`, `backend/core/appliances.py`.
+  - Paginated DynamoDB scans + per-email SNS `FilterPolicy` isolation in `backend/lambdas/service.py` and `backend/lambdas/daily_scheduler.py`.
+- **Frontend Auth & Meter Switcher (`frontend/src/`):**
+  - `AuthScreen.tsx` (Sign In / Create Account with email or mobile + 4–6 digit PIN).
+  - Meter switcher pills (`Home: ...`, `Office: ...`, `+ Add Meter`, `Edit Setup`, `Sign Out`).
+  - Real camera/photo upload only in `SnapMeterModal.tsx` (1600px JPEG resize + S3 presigned PUT + `head_object` 3x retry + Rekognition + Bedrock Vision fallback).
 
 ## Verified
-- `python3 -m unittest discover -s backend/tests -v`: 13 tests passed.
-- `npm --prefix frontend run build`: `tsc -b && vite build` passed.
-- `npm --prefix infra run build`: `tsc` passed.
-- Live local server smoke test (`backend/local_server.py`): verified `/api/health`, `/api/demo/seed`, `/api/analyze-meter` (glare Bedrock fallback & non-kWh screen rejection), and `/api/alerts/test`.
+- `python3 -m unittest discover -s backend/tests -v`: **32 tests passed** (including `test_100_plus_users_scale`, `test_multi_user_and_home_plus_office_meters_isolated`, `test_commercial_office_lt_ii_tariff`).
+- `npm --prefix frontend run build`: `tsc -b && vite build` **passed**.
+- `npm --prefix infra run build` & `cdk synth --quiet`: **passed**.

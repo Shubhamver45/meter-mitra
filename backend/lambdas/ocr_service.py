@@ -17,9 +17,11 @@ from core.ocr_parser import (
 
 logger = logging.getLogger(__name__)
 PHOTO_UPLOAD_FAILED_MESSAGE = "Photo upload failed, please try again"
+LOCAL_OCR_UNAVAILABLE_MESSAGE = (
+    "Cloud OCR requires AWS S3 & Rekognition. Enter the kWh digits shown on your meter below."
+)
 
-
-BEDROCK_PROMPT = """You are reading an Indian residential digital electricity meter (MSEDCL / Mahavitaran).
+BEDROCK_PROMPT = """You are reading an Indian digital electricity meter (MSEDCL / Mahavitaran).
 Digital meters cycle through multiple screens (Cumulative kWh, kVAh, Instantaneous kW, MD, Date, Time, Voltage, PF).
 
 Examine the photo carefully and return ONLY valid JSON with these exact keys:
@@ -139,65 +141,28 @@ def _detect_image_format(key: str, image_bytes: Optional[bytes]) -> str:
 def analyze_meter_photo(
     s3_key: str,
     previous_reading: Optional[float] = None,
-    local_bytes: Optional[bytes] = None,
-    simulation_mode: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Run Rekognition DetectText first; invoke Bedrock Vision if glare lowers confidence."""
+    """Verify S3 object, run Rekognition DetectText, and fall back to Bedrock Vision on glare."""
     bucket = os.environ.get("PHOTOS_BUCKET")
     region = os.environ.get("AWS_REGION", "ap-south-1")
 
-    # Local / demo simulation path when AWS S3 bucket is not configured.
     if not bucket:
-        mode = (simulation_mode or "").lower()
-        base = float(previous_reading) if previous_reading is not None else 4500.0
-        if mode == "non_kwh" or "kw_screen" in s3_key.lower() or "md" in s3_key.lower():
-            detections = [
-                {"text": "MD 2.34 kW", "confidence": 95.2},
-                {"text": "2026-12-10", "confidence": 98.0},
-            ]
-            parsed = extract_candidate_reading(detections, previous_reading)
-            return {
-                "provider": "rekognition",
-                "bedrockFallbackUsed": False,
-                "readingKwh": None,
-                "confidence": 95.2,
-                "screen": parsed["screen"],
-                "rawLines": parsed["rawLines"],
-                "notes": RETAKE_KWH_MESSAGE,
-            }
-
-        if mode == "glare" or "glare" in s3_key.lower():
-            return {
-                "provider": "bedrock_vision",
-                "bedrockFallbackUsed": True,
-                "readingKwh": round(base + 14.2, 1),
-                "confidence": 94.0,
-                "screen": {
-                    "screenType": "cumulative_kwh",
-                    "isKwhScreen": True,
-                    "message": "Bedrock Vision verified cumulative kWh display despite plastic cover glare.",
-                },
-                "rawLines": ["CUM kWh", "??514.2"],
-                "notes": "Rekognition confidence was 61% due to glare; Bedrock Vision fallback recovered digits.",
-            }
-
-        simulated_val = round(base + 11.4, 1)
-        detections = [
-            {"text": "CUM kWh", "confidence": 97.4},
-            {"text": f"{simulated_val:07.1f}", "confidence": 96.1},
-        ]
-        parsed = extract_candidate_reading(detections, previous_reading)
         return {
-            "provider": "rekognition",
+            "provider": "manual",
             "bedrockFallbackUsed": False,
-            "readingKwh": parsed["readingKwh"],
-            "confidence": parsed["confidence"],
-            "screen": parsed["screen"],
-            "rawLines": parsed["rawLines"],
-            "notes": "Local demo OCR (Rekognition simulation). Confirm or edit digits before saving.",
+            "readingKwh": None,
+            "confidence": 0.0,
+            "cloudOcrUnavailable": True,
+            "error": LOCAL_OCR_UNAVAILABLE_MESSAGE,
+            "screen": {
+                "screenType": "manual_entry",
+                "isKwhScreen": False,
+                "message": LOCAL_OCR_UNAVAILABLE_MESSAGE,
+            },
+            "rawLines": [],
+            "notes": LOCAL_OCR_UNAVAILABLE_MESSAGE,
         }
 
-    # Real AWS path: confirm S3 upload exists, then run Rekognition first with Bedrock fallback.
     if not _wait_for_s3_object(bucket, s3_key, region, max_attempts=3, delay_seconds=1.0):
         return {
             "provider": "rekognition",

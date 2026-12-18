@@ -1,9 +1,8 @@
 import { FormEvent, useState } from 'react';
-import { resetUserData, submitSetup } from '../api';
+import { resetMeterData, submitSetup } from '../api';
 import type { DashboardResponse, UserProfile } from '../types';
 
 interface Props {
-  userId: string;
   initialUser?: UserProfile;
   onComplete: (dashboard: DashboardResponse) => void;
   onReset: (dashboard: DashboardResponse) => void;
@@ -18,22 +17,38 @@ function getLocalIsoDate(): string {
   return `${y}-${m}-${d}`;
 }
 
-export function SetupScreen({ userId, initialUser, onComplete, onReset, onCancel }: Props) {
+export function SetupScreen({ initialUser, onComplete, onReset, onCancel }: Props) {
   const today = getLocalIsoDate();
-  const [householdName, setHouseholdName] = useState(initialUser?.householdName || 'My Home');
+  const [purpose, setPurpose] = useState<'home' | 'office'>(initialUser?.purpose || 'home');
+  const [householdName, setHouseholdName] = useState(
+    initialUser?.householdName || (initialUser?.purpose === 'office' ? 'My Office' : 'My Home'),
+  );
   const [baselineReading, setBaselineReading] = useState(
     initialUser ? String(initialUser.baselineReading) : '',
   );
   const [baselineDate, setBaselineDate] = useState(initialUser?.baselineDate || today);
-  const [connectionType, setConnectionType] = useState<'SINGLE_PHASE' | 'THREE_PHASE'>(
-    initialUser?.connectionType || 'SINGLE_PHASE',
-  );
+  const [connectionType, setConnectionType] = useState<
+    'SINGLE_PHASE' | 'THREE_PHASE' | 'COMMERCIAL_LT_II'
+  >(initialUser?.connectionType || 'SINGLE_PHASE');
   const [cycleDays, setCycleDays] = useState(String(initialUser?.cycleDays || 30));
   const [email, setEmail] = useState(initialUser?.email || '');
   const [submitting, setSubmitting] = useState(false);
   const [confirmingReset, setConfirmingReset] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  function handlePurposeChange(nextPurpose: 'home' | 'office') {
+    setPurpose(nextPurpose);
+    if (!initialUser) {
+      if (nextPurpose === 'office') {
+        if (householdName === 'My Home' || !householdName.trim()) setHouseholdName('My Office');
+        setConnectionType('COMMERCIAL_LT_II');
+      } else {
+        if (householdName === 'My Office' || !householdName.trim()) setHouseholdName('My Home');
+        if (connectionType === 'COMMERCIAL_LT_II') setConnectionType('SINGLE_PHASE');
+      }
+    }
+  }
 
   async function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -52,8 +67,10 @@ export function SetupScreen({ userId, initialUser, onComplete, onReset, onCancel
     setSubmitting(true);
     setError(null);
     try {
-      const data = await submitSetup(userId, {
-        householdName: householdName.trim() || 'My Home',
+      const data = await submitSetup({
+        meterId: initialUser?.meterId,
+        purpose,
+        householdName: householdName.trim() || (purpose === 'office' ? 'My Office' : 'My Home'),
         baselineReading: parsedReading,
         baselineDate,
         connectionType,
@@ -70,14 +87,15 @@ export function SetupScreen({ userId, initialUser, onComplete, onReset, onCancel
   }
 
   async function handleResetData() {
+    if (!initialUser?.meterId) return;
     setResetting(true);
     setError(null);
     try {
-      const resetDash = await resetUserData(userId);
+      const resetDash = await resetMeterData(initialUser.meterId);
       setConfirmingReset(false);
       onReset(resetDash);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to reset your data.');
+      setError(err instanceof Error ? err.message : 'Failed to reset meter data.');
     } finally {
       setResetting(false);
     }
@@ -85,13 +103,52 @@ export function SetupScreen({ userId, initialUser, onComplete, onReset, onCancel
 
   return (
     <section className="card" aria-labelledby="setup-heading">
-      <h2 id="setup-heading">{initialUser ? 'Edit Setup' : '30-Second Bill Setup'}</h2>
+      <h2 id="setup-heading">{initialUser ? 'Edit Meter Setup' : 'Add Electricity Meter'}</h2>
       <p className="hint">
         Enter 3 details from your last MSEDCL paper bill so Meter Mitra knows where this month started.
-        {initialUser ? ' Changing the baseline reading starts a fresh cycle and clears prior snaps.' : ''}
+        {initialUser ? ' Changing the baseline reading starts a fresh cycle and clears prior snaps for this meter.' : ''}
       </p>
 
       <form onSubmit={handleSubmit} noValidate>
+        <fieldset>
+          <legend>Purpose</legend>
+          <div className="choice-row">
+            <label className="choice-tile">
+              <input
+                type="radio"
+                name="purpose"
+                value="home"
+                checked={purpose === 'home'}
+                onChange={() => handlePurposeChange('home')}
+              />
+              Home (Residential)
+            </label>
+            <label className="choice-tile">
+              <input
+                type="radio"
+                name="purpose"
+                value="office"
+                checked={purpose === 'office'}
+                onChange={() => handlePurposeChange('office')}
+              />
+              Office / Shop (Commercial)
+            </label>
+          </div>
+        </fieldset>
+
+        <div className="form-group">
+          <label htmlFor="household-name">Meter Label</label>
+          <input
+            id="household-name"
+            name="householdName"
+            type="text"
+            placeholder="e.g. Pune Home or MG Road Office"
+            value={householdName}
+            onChange={(e) => setHouseholdName(e.target.value)}
+            enterKeyHint="next"
+          />
+        </div>
+
         <div className="form-group">
           <label htmlFor="baseline-reading">
             Last Bill Meter Reading (kWh) <span aria-hidden="true">*</span>
@@ -128,7 +185,7 @@ export function SetupScreen({ userId, initialUser, onComplete, onReset, onCancel
         </div>
 
         <fieldset>
-          <legend>Connection Type (MSEDCL LT-I Residential)</legend>
+          <legend>MSEDCL Connection Tariff</legend>
           <div className="choice-row">
             <label className="choice-tile">
               <input
@@ -138,7 +195,7 @@ export function SetupScreen({ userId, initialUser, onComplete, onReset, onCancel
                 checked={connectionType === 'SINGLE_PHASE'}
                 onChange={() => setConnectionType('SINGLE_PHASE')}
               />
-              Single-Phase Home
+              Home 1-Phase (LT-I)
             </label>
             <label className="choice-tile">
               <input
@@ -148,22 +205,20 @@ export function SetupScreen({ userId, initialUser, onComplete, onReset, onCancel
                 checked={connectionType === 'THREE_PHASE'}
                 onChange={() => setConnectionType('THREE_PHASE')}
               />
-              Three-Phase Home
+              Home 3-Phase (LT-I)
+            </label>
+            <label className="choice-tile" style={{ gridColumn: '1 / -1' }}>
+              <input
+                type="radio"
+                name="connectionType"
+                value="COMMERCIAL_LT_II"
+                checked={connectionType === 'COMMERCIAL_LT_II'}
+                onChange={() => setConnectionType('COMMERCIAL_LT_II')}
+              />
+              Office / Shop Commercial (LT-II)
             </label>
           </div>
         </fieldset>
-
-        <div className="form-group">
-          <label htmlFor="household-name">Home Label</label>
-          <input
-            id="household-name"
-            name="householdName"
-            type="text"
-            value={householdName}
-            onChange={(e) => setHouseholdName(e.target.value)}
-            enterKeyHint="next"
-          />
-        </div>
 
         <div className="form-group">
           <label htmlFor="cycle-days">Billing Cycle Length (days)</label>
@@ -189,7 +244,7 @@ export function SetupScreen({ userId, initialUser, onComplete, onReset, onCancel
             name="email"
             type="email"
             autoComplete="email"
-            placeholder="family@example.com"
+            placeholder="you@example.com"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             enterKeyHint="done"
@@ -204,7 +259,7 @@ export function SetupScreen({ userId, initialUser, onComplete, onReset, onCancel
 
         <div style={{ display: 'flex', gap: '0.6rem' }}>
           <button type="submit" className="btn btn-primary btn-full" disabled={submitting || resetting}>
-            {submitting ? 'Saving...' : initialUser ? 'Save Setup' : 'Start Tracking'}
+            {submitting ? 'Saving...' : initialUser ? 'Save Setup' : 'Start Tracking Meter'}
           </button>
           {onCancel && (
             <button type="button" className="btn btn-secondary" onClick={onCancel}>
@@ -227,7 +282,7 @@ export function SetupScreen({ userId, initialUser, onComplete, onReset, onCancel
           ) : (
             <div className="banner banner-danger" style={{ margin: 0 }}>
               <p style={{ margin: '0 0 0.6rem' }}>
-                This deletes your setup and all snapped meter readings for this profile.
+                Delete <strong>{initialUser.householdName}</strong> and all its snapped meter readings?
               </p>
               <div style={{ display: 'flex', gap: '0.5rem' }}>
                 <button
@@ -236,7 +291,7 @@ export function SetupScreen({ userId, initialUser, onComplete, onReset, onCancel
                   disabled={resetting}
                   onClick={handleResetData}
                 >
-                  {resetting ? 'Resetting...' : 'Confirm reset'}
+                  {resetting ? 'Deleting...' : 'Confirm reset'}
                 </button>
                 <button
                   type="button"

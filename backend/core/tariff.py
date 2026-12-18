@@ -1,4 +1,4 @@
-"""MSEDCL residential tariff calculator with pro-rata slab scaling and duty math."""
+"""MSEDCL residential (LT-I) & commercial/office (LT-II) tariff calculator."""
 
 from typing import Any, Dict, List, Optional
 
@@ -15,6 +15,7 @@ DEFAULT_TARIFF_SCHEDULES = {
         "wheelingChargePerUnit": 1.60,
         "facPerUnit": 0.0,
         "electricityDutyPct": 16.0,
+        "dutyOn": "all",
         "taxOnSalePerUnit": 0.0,
         "slabs": [
             {"min": 0.0, "max": 100.0, "energyRate": 3.96, "label": "0-100 units"},
@@ -34,12 +35,32 @@ DEFAULT_TARIFF_SCHEDULES = {
         "wheelingChargePerUnit": 1.60,
         "facPerUnit": 0.0,
         "electricityDutyPct": 16.0,
+        "dutyOn": "all",
         "taxOnSalePerUnit": 0.0,
         "slabs": [
             {"min": 0.0, "max": 100.0, "energyRate": 3.96, "label": "0-100 units"},
             {"min": 100.0, "max": 300.0, "energyRate": 10.80, "label": "101-300 units"},
             {"min": 300.0, "max": 500.0, "energyRate": 15.03, "label": "301-500 units"},
             {"min": 500.0, "max": None, "energyRate": 17.53, "label": "Above 500 units"},
+        ],
+    },
+    "COMMERCIAL_LT_II": {
+        "tariffId": "MSEDCL_LT_II_A_COMMERCIAL",
+        "effectiveFrom": "2026-04-01",
+        "connectionType": "COMMERCIAL_LT_II",
+        "category": "LT-II(A) Office / Commercial (0-20 kW)",
+        "orderRef": "MERC Case No. 75 of 2025 (Redetermined Order, 25 Mar 2026)",
+        "sourceUrl": "https://www.mahadiscom.in/consumer/en/tariff-details/",
+        "fixedChargeMonthly": 520.0,
+        "wheelingChargePerUnit": 1.60,
+        "facPerUnit": 0.0,
+        "electricityDutyPct": 21.0,
+        "dutyOn": "energy",
+        "taxOnSalePerUnit": 0.0,
+        "slabs": [
+            {"min": 0.0, "max": 200.0, "energyRate": 8.90, "label": "0-200 units"},
+            {"min": 200.0, "max": 500.0, "energyRate": 12.10, "label": "201-500 units"},
+            {"min": 500.0, "max": None, "energyRate": 14.50, "label": "Above 500 units"},
         ],
     },
 }
@@ -63,7 +84,7 @@ def calculate_bill(
     cycle_days: int = 30,
     connection_type: str = "SINGLE_PHASE",
 ) -> Dict[str, Any]:
-    """Calculate estimated MSEDCL residential bill with telescopic prorated slabs."""
+    """Calculate estimated MSEDCL bill with telescopic prorated slabs."""
     units_val = max(0.0, float(units))
     days = max(1, min(60, int(cycle_days)))
     scale = days / 30.0
@@ -72,6 +93,7 @@ def calculate_bill(
     wheeling_rate = float(schedule.get("wheelingChargePerUnit", 1.60))
     fac_rate = float(schedule.get("facPerUnit", 0.0))
     duty_pct = float(schedule.get("electricityDutyPct", 16.0))
+    duty_on = str(schedule.get("dutyOn", "all")).lower()
     tose_rate = float(schedule.get("taxOnSalePerUnit", 0.0))
     fixed_monthly = float(schedule.get("fixedChargeMonthly", 130.0))
     fixed_charge = round(fixed_monthly * scale, 2)
@@ -94,7 +116,7 @@ def calculate_bill(
 
         slab_cost = slab_units * rate
         energy_charge += slab_cost
-        if slab_units > 0 or units_val == 0 and s_min == 0:
+        if slab_units > 0 or (units_val == 0 and s_min == 0):
             active_slab = slab
 
         slab_breakdown.append(
@@ -110,13 +132,17 @@ def calculate_bill(
 
     wheeling_charge = units_val * wheeling_rate
     fac_charge = units_val * fac_rate
-    duty_base = fixed_charge + energy_charge + wheeling_charge + fac_charge
+    subtotal = fixed_charge + energy_charge + wheeling_charge + fac_charge
+    duty_base = energy_charge if duty_on == "energy" else subtotal
     electricity_duty = duty_base * (duty_pct / 100.0)
     tax_on_sale = units_val * tose_rate
-    total_bill = duty_base + electricity_duty + tax_on_sale
+    total_bill = subtotal + electricity_duty + tax_on_sale
 
     next_rate = float(active_slab["energyRate"])
-    marginal_unit_cost = (next_rate + wheeling_rate + fac_rate) * (1.0 + duty_pct / 100.0) + tose_rate
+    if duty_on == "energy":
+        marginal_unit_cost = next_rate * (1.0 + duty_pct / 100.0) + wheeling_rate + fac_rate + tose_rate
+    else:
+        marginal_unit_cost = (next_rate + wheeling_rate + fac_rate) * (1.0 + duty_pct / 100.0) + tose_rate
 
     return {
         "estimated": True,
@@ -156,7 +182,6 @@ def evaluate_slab_risk(
         if s.get("max") is not None
     ]
 
-    # Pick the lowest slab ceiling that projected_units crosses, or the next ceiling above projected_units.
     crossed_boundary: Optional[float] = None
     next_boundary: Optional[float] = None
     for b in boundaries:
@@ -164,7 +189,6 @@ def evaluate_slab_risk(
             crossed_boundary = b
             break
     if crossed_boundary is None:
-        # Either already past a boundary, or safely below all boundaries.
         for b in boundaries:
             if projected_units > b:
                 crossed_boundary = b
@@ -178,7 +202,6 @@ def evaluate_slab_risk(
     excess_units = round(max(0.0, projected_units - target_boundary), 2)
     is_crossing = projected_units > target_boundary
 
-    # Compare projected bill against staying just under target_boundary.
     projected_bill = calculate_bill(projected_units, schedule, cycle_days, connection_type)
     safe_bill = calculate_bill(target_boundary, schedule, cycle_days, connection_type)
     potential_savings = round(

@@ -28,7 +28,7 @@ class MeterMitraHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET,POST,PUT,OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type,Authorization")
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
         self.wfile.write(raw)
@@ -37,15 +37,16 @@ class MeterMitraHandler(BaseHTTPRequestHandler):
         self.send_response(204)
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET,POST,PUT,OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type,Authorization")
         self.end_headers()
 
     def do_GET(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         path = parsed.path[4:] if parsed.path.startswith("/api/") else parsed.path
         query = {k: v[0] for k, v in parse_qs(parsed.query).items()}
+        req_headers = {k: v for k, v in self.headers.items()}
         try:
-            status, payload = handle_request("GET", path, query=query)
+            status, payload = handle_request("GET", path, query=query, headers=req_headers)
         except Exception:
             error_code = f"MM-{uuid.uuid4().hex[:6].upper()}"
             logger.exception("Unhandled error [%s] processing GET %s", error_code, path)
@@ -66,8 +67,9 @@ class MeterMitraHandler(BaseHTTPRequestHandler):
         except json.JSONDecodeError:
             self._send_json(400, {"error": "Invalid JSON"})
             return
+        req_headers = {k: v for k, v in self.headers.items()}
         try:
-            status, payload = handle_request("POST", path, query=query, body=body)
+            status, payload = handle_request("POST", path, query=query, body=body, headers=req_headers)
         except Exception:
             error_code = f"MM-{uuid.uuid4().hex[:6].upper()}"
             logger.exception("Unhandled error [%s] processing POST %s", error_code, path)

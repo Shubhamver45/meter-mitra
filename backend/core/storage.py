@@ -53,7 +53,31 @@ class LocalJsonStore:
         return self._read()["users"].get(user_id)
 
     def list_users(self) -> List[Dict[str, Any]]:
-        return list(self._read()["users"].values())
+        return [
+            u for u in self._read()["users"].values()
+            if u.get("recordType") != "ACCOUNT"
+        ]
+
+    def get_account(self, account_id: str) -> Optional[Dict[str, Any]]:
+        return self._read()["users"].get(f"acct#{account_id}")
+
+    def put_account(self, account: Dict[str, Any]) -> Dict[str, Any]:
+        data = self._read()
+        data["users"][f"acct#{account['accountId']}"] = {
+            **account,
+            "userId": f"acct#{account['accountId']}",
+            "recordType": "ACCOUNT",
+        }
+        self._write(data)
+        return account
+
+    def list_meters_for_account(self, account_id: str) -> List[Dict[str, Any]]:
+        prefix = f"{account_id}::"
+        meters = [
+            u for uid, u in self._read()["users"].items()
+            if uid.startswith(prefix) and u.get("recordType") != "ACCOUNT"
+        ]
+        return sorted(meters, key=lambda m: m.get("createdAt", m.get("updatedAt", "")))
 
     def put_user(self, user: Dict[str, Any]) -> Dict[str, Any]:
         data = self._read()
@@ -86,11 +110,12 @@ class LocalJsonStore:
         self._write(data)
 
     def get_tariff(self, connection_type: str = "SINGLE_PHASE") -> Dict[str, Any]:
-        key = f"MSEDCL_LT_I_B_{(connection_type or 'SINGLE_PHASE').upper()}"
+        conn = (connection_type or "SINGLE_PHASE").upper()
+        key = get_default_tariff(conn)["tariffId"]
         tariffs = self._read().get("tariffs", {})
         if key in tariffs:
             return tariffs[key]
-        return get_default_tariff(connection_type)
+        return get_default_tariff(conn)
 
     def put_tariff(self, tariff: Dict[str, Any]) -> Dict[str, Any]:
         data = self._read()
@@ -117,8 +142,53 @@ class DynamoStore:
         return _from_decimal(item) if item else None
 
     def list_users(self) -> List[Dict[str, Any]]:
-        resp = self.users_table.scan()
-        return [_from_decimal(i) for i in resp.get("Items", [])]
+        items: List[Dict[str, Any]] = []
+        scan_kwargs: Dict[str, Any] = {}
+        while True:
+            resp = self.users_table.scan(**scan_kwargs)
+            for item in resp.get("Items", []):
+                decoded = _from_decimal(item)
+                if decoded.get("recordType") != "ACCOUNT":
+                    items.append(decoded)
+            last_key = resp.get("LastEvaluatedKey")
+            if not last_key:
+                break
+            scan_kwargs["ExclusiveStartKey"] = last_key
+        return items
+
+    def get_account(self, account_id: str) -> Optional[Dict[str, Any]]:
+        resp = self.users_table.get_item(Key={"userId": f"acct#{account_id}"})
+        item = resp.get("Item")
+        return _from_decimal(item) if item else None
+
+    def put_account(self, account: Dict[str, Any]) -> Dict[str, Any]:
+        record = {
+            **account,
+            "userId": f"acct#{account['accountId']}",
+            "recordType": "ACCOUNT",
+        }
+        self.users_table.put_item(Item=_to_decimal(record))
+        return account
+
+    def list_meters_for_account(self, account_id: str) -> List[Dict[str, Any]]:
+        from boto3.dynamodb.conditions import Attr  # type: ignore
+
+        prefix = f"{account_id}::"
+        meters: List[Dict[str, Any]] = []
+        scan_kwargs: Dict[str, Any] = {
+            "FilterExpression": Attr("userId").begins_with(prefix)
+        }
+        while True:
+            resp = self.users_table.scan(**scan_kwargs)
+            for item in resp.get("Items", []):
+                decoded = _from_decimal(item)
+                if decoded.get("recordType") != "ACCOUNT":
+                    meters.append(decoded)
+            last_key = resp.get("LastEvaluatedKey")
+            if not last_key:
+                break
+            scan_kwargs["ExclusiveStartKey"] = last_key
+        return sorted(meters, key=lambda m: m.get("createdAt", m.get("updatedAt", "")))
 
     def put_user(self, user: Dict[str, Any]) -> Dict[str, Any]:
         self.users_table.put_item(Item=_to_decimal(user))
@@ -151,7 +221,8 @@ class DynamoStore:
     def get_tariff(self, connection_type: str = "SINGLE_PHASE") -> Dict[str, Any]:
         from boto3.dynamodb.conditions import Key  # type: ignore
 
-        tariff_id = f"MSEDCL_LT_I_B_{(connection_type or 'SINGLE_PHASE').upper()}"
+        conn = (connection_type or "SINGLE_PHASE").upper()
+        tariff_id = get_default_tariff(conn)["tariffId"]
         resp = self.tariffs_table.query(
             KeyConditionExpression=Key("tariffId").eq(tariff_id),
             ScanIndexForward=False,
@@ -160,7 +231,7 @@ class DynamoStore:
         items = resp.get("Items", [])
         if items:
             return _from_decimal(items[0])
-        return get_default_tariff(connection_type)
+        return get_default_tariff(conn)
 
     def put_tariff(self, tariff: Dict[str, Any]) -> Dict[str, Any]:
         self.tariffs_table.put_item(Item=_to_decimal(tariff))

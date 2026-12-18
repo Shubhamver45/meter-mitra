@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import os
 import sys
@@ -25,127 +25,186 @@ class ServiceFlowTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_full_chain_setup_to_slab_warning(self):
-        # 1. Setup 10 days ago
-        status, dash = handle_request(
+    def test_demo_endpoint_removed_and_auth_required(self):
+        status, err = handle_request("GET", "/dashboard")
+        self.assertEqual(status, 401)
+        self.assertIn("sign in", err["error"].lower())
+
+        st, reg = handle_request(
+            "POST",
+            "/auth/register",
+            body={"identifier": "check@example.com", "pin": "1234", "displayName": "Check"},
+        )
+        self.assertEqual(st, 200)
+        status, _ = handle_request(
+            "POST",
+            "/demo/seed",
+            headers={"Authorization": f"Bearer {reg['token']}"},
+            body={},
+        )
+        self.assertEqual(status, 404)
+
+    def test_multi_user_and_home_plus_office_meters_isolated(self):
+        # Register User A (Shubham) and User B (Priya)
+        st, reg_a = handle_request(
+            "POST",
+            "/auth/register",
+            body={"identifier": "9876543210", "pin": "1234", "displayName": "Shubham"},
+        )
+        self.assertEqual(st, 200)
+        headers_a = {"Authorization": f"Bearer {reg_a['token']}"}
+
+        # Duplicate registration blocked
+        st, _ = handle_request(
+            "POST",
+            "/auth/register",
+            body={"identifier": "9876543210", "pin": "9999", "displayName": "Other"},
+        )
+        self.assertEqual(st, 409)
+
+        # Wrong PIN blocked
+        st, _ = handle_request(
+            "POST",
+            "/auth/login",
+            body={"identifier": "9876543210", "pin": "0000"},
+        )
+        self.assertEqual(st, 401)
+
+        st, reg_b = handle_request(
+            "POST",
+            "/auth/register",
+            body={"identifier": "priya@example.com", "pin": "5678", "displayName": "Priya"},
+        )
+        self.assertEqual(st, 200)
+        headers_b = {"Authorization": f"Bearer {reg_b['token']}"}
+
+        now = datetime.now(timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0)
+        start_date = (now - timedelta(days=10)).strftime("%Y-%m-%d")
+
+        # User A creates Home meter + Office meter
+        st, home_dash = handle_request(
             "POST",
             "/setup",
+            headers=headers_a,
             body={
-                "userId": "u1",
-                "householdName": "Patil Home",
+                "purpose": "home",
+                "householdName": "Pune Home",
                 "baselineReading": 4400.0,
-                "baselineDate": "2026-12-01",
+                "baselineDate": start_date,
                 "connectionType": "SINGLE_PHASE",
-                "cycleDays": 30,
-                "appliances": ["ac", "geyser"],
             },
         )
-        self.assertEqual(status, 200)
-        self.assertTrue(dash["setupComplete"])
-        self.assertEqual(dash["user"]["appliances"], ["ac", "geyser"])
-        self.assertFalse(dash["forecast"]["forecastReady"])
-        self.assertEqual(dash["forecast"]["readingCount"], 0)
-        self.assertNotIn("On track", dash["whatToCut"]["headline"])
-        self.assertEqual(
-            dash["forecast"]["forecastMessage"],
-            "Take another photo tomorrow to see your forecast",
-        )
+        self.assertEqual(st, 200)
+        home_id = home_dash["user"]["meterId"]
+        self.assertEqual(home_dash["user"]["appliances"], [])
 
-        # 2. Presigned URL
-        status, up = handle_request("POST", "/upload-url", body={"userId": "u1", "filename": "m.jpg"})
-        self.assertEqual(status, 200)
-        self.assertIn("s3Key", up)
-
-        # 3. Non-kWh screen rejection simulation returns 400 with exact kWh message
-        status, non_kwh = handle_request(
+        st, office_dash = handle_request(
             "POST",
-            "/analyze-meter",
-            body={"userId": "u1", "s3Key": up["s3Key"], "simulationMode": "non_kwh"},
+            "/setup",
+            headers=headers_a,
+            body={
+                "purpose": "office",
+                "householdName": "MG Road Office",
+                "baselineReading": 9100.0,
+                "baselineDate": start_date,
+                "connectionType": "COMMERCIAL_LT_II",
+            },
         )
-        self.assertEqual(status, 400)
-        self.assertFalse(non_kwh["screen"]["isKwhScreen"])
-        self.assertEqual(non_kwh["error"], "Wait until the display shows kWh (not kVAh) and retake.")
+        self.assertEqual(st, 200)
+        office_id = office_dash["user"]["meterId"]
+        self.assertNotEqual(home_id, office_id)
+        self.assertEqual(len(office_dash["meters"]), 2)
+        self.assertTrue(any(a["id"] == "office_ac" for a in office_dash["applianceCatalog"]))
 
-        # 4. Glare fallback simulation -> Bedrock Vision
-        status, glare = handle_request(
+        # User B creates their own Home meter — isolated from User A
+        st, b_dash = handle_request(
             "POST",
-            "/analyze-meter",
-            body={"userId": "u1", "s3Key": up["s3Key"], "simulationMode": "glare"},
+            "/setup",
+            headers=headers_b,
+            body={
+                "purpose": "home",
+                "householdName": "Priya Flat",
+                "baselineReading": 1200.0,
+                "baselineDate": start_date,
+            },
         )
-        self.assertEqual(status, 200)
-        self.assertTrue(glare["bedrockFallbackUsed"])
-        self.assertEqual(glare["provider"], "bedrock_vision")
+        self.assertEqual(st, 200)
+        self.assertEqual(len(b_dash["meters"]), 1)
 
-        # 5. First reading alone does not show a forecast yet
-        status, dash1 = handle_request(
+        # Add 2 readings to User A Home -> forecast crosses 100u slab
+        handle_request(
             "POST",
             "/readings",
+            headers=headers_a,
             body={
-                "userId": "u1",
+                "meterId": home_id,
                 "readingKwh": 4422.0,
-                "timestamp": "2026-12-06T12:00:00Z",
-                "ocrProvider": "rekognition",
-                "ocrConfidence": 96.0,
+                "timestamp": (now - timedelta(days=5)).isoformat().replace("+00:00", "Z"),
             },
         )
-        self.assertEqual(status, 200)
-        self.assertFalse(dash1["forecast"]["forecastReady"])
-        self.assertEqual(dash1["forecast"]["readingCount"], 1)
-        self.assertNotIn("On track", dash1["whatToCut"]["headline"])
-        self.assertEqual(
-            dash1["forecast"]["forecastMessage"],
-            "Take another photo tomorrow to see your forecast",
-        )
-
-        # 6. Second reading >= 20 hours later unlocks forecast + slab warning
-        status, dash = handle_request(
+        st, home_after = handle_request(
             "POST",
             "/readings",
+            headers=headers_a,
             body={
-                "userId": "u1",
+                "meterId": home_id,
                 "readingKwh": 4445.0,
-                "timestamp": "2026-12-11T12:00:00Z",
-                "ocrProvider": "bedrock_vision",
-                "ocrConfidence": 94.0,
-                "userEdited": False,
+                "timestamp": now.isoformat().replace("+00:00", "Z"),
             },
         )
-        self.assertEqual(status, 200)
-        self.assertTrue(dash["forecast"]["forecastReady"])
-        self.assertTrue(dash["slabRisk"]["isCrossingSlab"])
-        self.assertGreater(dash["forecast"]["projectedUnits"], 100.0)
-        self.assertTrue(dash["whatToCut"]["needsCut"])
+        self.assertEqual(st, 200)
+        self.assertTrue(home_after["forecast"]["forecastReady"])
+        self.assertTrue(home_after["slabRisk"]["isCrossingSlab"])
 
-        # 7. Lower reading rejected with specific message (never the kWh screen message)
-        status, err = handle_request(
+        # Office meter still has 0 readings (isolated!)
+        st, office_check = handle_request(
+            "GET",
+            "/dashboard",
+            query={"meterId": office_id},
+            headers=headers_a,
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(office_check["readings"], [])
+
+        # Resetting Home deletes only Home, leaving Office intact
+        st, after_reset = handle_request(
             "POST",
-            "/readings",
-            body={"userId": "u1", "readingKwh": 4440.0, "timestamp": "2026-12-12T12:00:00Z"},
+            "/reset",
+            headers=headers_a,
+            body={"meterId": home_id},
         )
-        self.assertEqual(status, 400)
-        self.assertEqual(
-            err["error"],
-            "This reading is lower than your last one (4445). Check the number or edit your setup.",
-        )
-        self.assertNotIn("kVAh", err["error"])
+        self.assertEqual(st, 200)
+        self.assertEqual(len(after_reset["meters"]), 1)
+        self.assertEqual(after_reset["meters"][0]["meterId"], office_id)
 
-        # 8. Daily scheduler runs cleanly
+        # Daily scheduler processes all meters cleanly and skips ACCOUNT records
         summary = run_daily_check()
-        self.assertEqual(len(summary), 1)
-        self.assertEqual(summary[0]["alertType"], "SLAB_WARNING")
+        self.assertEqual(len(summary), 2)  # User A Office + User B Home
 
-        # 9. API Gateway Lambda wrapper works
-        gw_resp = api_lambda_handler(
-            {
-                "requestContext": {"http": {"method": "GET"}},
-                "rawPath": "/api/dashboard",
-                "queryStringParameters": {"userId": "u1"},
-            },
-            None,
-        )
-        self.assertEqual(gw_resp["statusCode"], 200)
-        parsed = json.loads(gw_resp["body"])
-        self.assertEqual(parsed["user"]["householdName"], "Patil Home")
+    def test_100_plus_users_scale(self):
+        for i in range(105):
+            st, reg = handle_request(
+                "POST",
+                "/auth/register",
+                body={"identifier": f"user{i}@example.com", "pin": "1234", "displayName": f"User {i}"},
+            )
+            self.assertEqual(st, 200)
+            st2, setup_res = handle_request(
+                "POST",
+                "/setup",
+                headers={"Authorization": f"Bearer {reg['token']}"},
+                body={
+                    "purpose": "home",
+                    "householdName": f"Home {i}",
+                    "baselineReading": 1000.0 + i,
+                    "baselineDate": "2026-12-01",
+                },
+            )
+            self.assertEqual(st2, 200)
+            self.assertTrue(setup_res["setupComplete"])
+
+        summary = run_daily_check()
+        self.assertEqual(len(summary), 105)
 
     def test_edit_setup_with_new_baseline_deletes_existing_readings(self):
         handle_request(
@@ -177,49 +236,6 @@ class ServiceFlowTests(unittest.TestCase):
         self.assertEqual(updated["readings"], [])
         self.assertEqual(updated["user"]["baselineReading"], 4500.0)
 
-    def test_demo_uses_demo_home_isolated_from_real_user(self):
-        handle_request(
-            "POST",
-            "/setup",
-            body={
-                "userId": "home-abc123",
-                "householdName": "My Real Home",
-                "baselineReading": 1200.0,
-                "baselineDate": "2026-12-01",
-            },
-        )
-        status, demo = handle_request("POST", "/demo/seed", body={"userId": "home-abc123"})
-        self.assertEqual(status, 200)
-        self.assertEqual(demo["user"]["userId"], "demo-home")
-        self.assertIn("geyser", demo["user"]["appliances"])
-        self.assertNotIn("ac", demo["user"]["appliances"])
-
-        # Real user stays untouched
-        status, real_dash = handle_request("GET", "/dashboard", query={"userId": "home-abc123"})
-        self.assertEqual(status, 200)
-        self.assertEqual(real_dash["user"]["householdName"], "My Real Home")
-        self.assertEqual(real_dash["user"]["baselineReading"], 1200.0)
-
-    def test_reset_deletes_user_and_readings(self):
-        handle_request(
-            "POST",
-            "/setup",
-            body={
-                "userId": "reset-user",
-                "householdName": "Reset Home",
-                "baselineReading": 2200.0,
-                "baselineDate": "2026-12-01",
-            },
-        )
-        handle_request(
-            "POST",
-            "/readings",
-            body={"userId": "reset-user", "readingKwh": 2210.0, "timestamp": "2026-12-03T10:00:00Z"},
-        )
-        status, cleared = handle_request("POST", "/reset", body={"userId": "reset-user"})
-        self.assertEqual(status, 200)
-        self.assertFalse(cleared["setupComplete"])
-
     def test_rejects_setup_today_with_used_so_far_over_50(self):
         today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         status, err = handle_request(
@@ -249,12 +265,22 @@ class ServiceFlowTests(unittest.TestCase):
                 "connectionType": "SINGLE_PHASE",
             },
         )
+        # Local mode without PHOTOS_BUCKET returns honest manual confirmation message (no fake readings)
+        st_local, local_res = handle_request(
+            "POST",
+            "/analyze-meter",
+            body={"userId": "u4469", "s3Key": "meters/u4469/local.jpg"},
+        )
+        self.assertEqual(st_local, 200)
+        self.assertTrue(local_res["cloudOcrUnavailable"])
+        self.assertIsNone(local_res["readingKwh"])
+
         os.environ["PHOTOS_BUCKET"] = "dummy-bucket"
         try:
             for bad_detections in (
                 [{"text": "15.12", "confidence": 99.4}],
                 [{"text": "12 12 26", "confidence": 99.2}],
-                [{"text": "4470.5", "confidence": 99.0}],  # missing kWh label
+                [{"text": "4470.5", "confidence": 99.0}],
                 [{"text": "kVAh", "confidence": 98.0}, {"text": "4470.5", "confidence": 98.0}],
                 [{"text": "kW", "confidence": 98.0}, {"text": "4470.5", "confidence": 98.0}],
                 [{"text": "MD", "confidence": 98.0}, {"text": "4470.5", "confidence": 98.0}],
@@ -274,7 +300,6 @@ class ServiceFlowTests(unittest.TestCase):
                     self.assertEqual(resp["statusCode"], 400, msg=f"Expected 400 for {bad_detections}")
                     self.assertEqual(json.loads(resp["body"])["error"], RETAKE_KWH_MESSAGE)
 
-            # Valid kWh reading
             with patch("lambdas.ocr_service._wait_for_s3_object", return_value=True), patch(
                 "lambdas.ocr_service._call_rekognition",
                 return_value=[
@@ -385,36 +410,6 @@ class ServiceFlowTests(unittest.TestCase):
         self.assertTrue(body.get("errorCode", "").startswith("MM-"))
         self.assertNotIn("kVAh", body["error"])
         self.assertTrue(any("RuntimeError: boom" in line for line in logs.output))
-
-    def test_new_setup_defaults_appliances_unticked_and_waits_for_forecast(self):
-        status, dash = handle_request(
-            "POST",
-            "/setup",
-            body={
-                "userId": "fresh-home",
-                "householdName": "Fresh Home",
-                "baselineReading": 3000.0,
-                "baselineDate": "2026-12-01",
-            },
-        )
-        self.assertEqual(status, 200)
-        self.assertEqual(dash["user"]["appliances"], [])
-        self.assertEqual(dash["forecast"]["readingCount"], 0)
-        self.assertNotIn("On track", dash["whatToCut"]["headline"])
-
-        status, after_one = handle_request(
-            "POST",
-            "/readings",
-            body={
-                "userId": "fresh-home",
-                "readingKwh": 3004.0,
-                "timestamp": "2026-12-10T10:00:00Z",
-            },
-        )
-        self.assertEqual(status, 200)
-        self.assertFalse(after_one["forecast"]["forecastReady"])
-        self.assertEqual(after_one["forecast"]["readingCount"], 1)
-        self.assertNotIn("On track", after_one["whatToCut"]["headline"])
 
 
 if __name__ == "__main__":

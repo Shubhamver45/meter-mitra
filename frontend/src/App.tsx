@@ -1,57 +1,84 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
-  DEMO_USER_ID,
+  AuthError,
   fetchDashboard,
-  getOrCreateRealUserId,
-  seedDemoScenario,
+  getStoredMeterId,
+  getStoredToken,
+  setStoredMeterId,
+  setStoredToken,
 } from './api';
 import { AlertPreview } from './components/AlertPreview';
+import { AuthScreen } from './components/AuthScreen';
 import { Dashboard } from './components/Dashboard';
 import { SetupScreen } from './components/SetupScreen';
 import { SnapMeterModal } from './components/SnapMeterModal';
 import { WhatToCut } from './components/WhatToCut';
-import type { DashboardResponse } from './types';
+import type { AccountInfo, DashboardResponse, MeterSummary } from './types';
 
 export default function App() {
-  const realUserId = useMemo(() => getOrCreateRealUserId(), []);
-  const [activeUserId, setActiveUserId] = useState<string>(realUserId);
+  const [token, setToken] = useState<string | null>(() => getStoredToken());
+  const [account, setAccount] = useState<AccountInfo | null>(null);
+  const [meters, setMeters] = useState<MeterSummary[]>([]);
+  const [activeMeterId, setActiveMeterId] = useState<string | null>(() => getStoredMeterId());
   const [dashboard, setDashboard] = useState<DashboardResponse | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [editingSetup, setEditingSetup] = useState(false);
+  const [loading, setLoading] = useState<boolean>(Boolean(getStoredToken()));
+  const [setupMode, setSetupMode] = useState<'none' | 'add' | 'edit'>('none');
   const [snapOpen, setSnapOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    setLoading(true);
-    setError(null);
-    fetchDashboard(activeUserId)
-      .then((res) => setDashboard(res))
-      .catch((err) => setError(err instanceof Error ? err.message : 'Unable to reach API'))
-      .finally(() => setLoading(false));
-  }, [activeUserId]);
-
-  async function handleLoadDemo() {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await seedDemoScenario();
-      setActiveUserId(DEMO_USER_ID);
-      setDashboard(res);
-      setEditingSetup(false);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load demo scenario');
-    } finally {
+    if (!token) {
       setLoading(false);
+      return;
     }
+    setLoading(true);
+    setError(null);
+    fetchDashboard(activeMeterId)
+      .then((res) => {
+        setDashboard(res);
+        setAccount(res.account || null);
+        setMeters(res.meters || []);
+        const resolvedId = res.user?.meterId || res.meters?.[0]?.meterId || null;
+        setActiveMeterId(resolvedId);
+        setStoredMeterId(resolvedId);
+      })
+      .catch((err) => {
+        if (err instanceof AuthError) {
+          setToken(null);
+          setAccount(null);
+          setMeters([]);
+          setDashboard(null);
+        }
+        setError(err instanceof Error ? err.message : 'Unable to reach API');
+      })
+      .finally(() => setLoading(false));
+  }, [token, activeMeterId]);
+
+  function handleSignOut() {
+    setStoredToken(null);
+    setToken(null);
+    setAccount(null);
+    setMeters([]);
+    setActiveMeterId(null);
+    setDashboard(null);
+    setSetupMode('none');
+    setError(null);
   }
 
-  function handleExitDemo() {
-    setEditingSetup(false);
-    setActiveUserId(realUserId);
+  function applyDashboardUpdate(updated: DashboardResponse) {
+    setDashboard(updated);
+    if (updated.account) setAccount(updated.account);
+    if (updated.meters) setMeters(updated.meters);
+    const nextMid = updated.user?.meterId || updated.meters?.[0]?.meterId || null;
+    setActiveMeterId(nextMid);
+    setStoredMeterId(nextMid);
+    setSetupMode('none');
   }
 
-  const isDemoMode = activeUserId === DEMO_USER_ID;
   const latestReading = dashboard?.forecast?.latestReading;
+  const currentMeterId = dashboard?.user?.meterId || activeMeterId;
+  const showSetup =
+    token && !loading && (setupMode !== 'none' || !dashboard?.setupComplete);
 
   return (
     <div className="app-shell">
@@ -62,72 +89,98 @@ export default function App() {
           </div>
           <div>
             <h1 className="brand-title">Meter Mitra</h1>
-            <p className="brand-sub">Catch MSEDCL slabs before the bill</p>
+            <p className="brand-sub">
+              {account ? `Signed in as ${account.displayName}` : 'Catch MSEDCL slabs before the bill'}
+            </p>
           </div>
         </div>
-        <div className="topbar-actions">
-          {isDemoMode ? (
-            <button type="button" className="btn btn-secondary btn-sm" onClick={handleExitDemo}>
-              Exit Demo
+        {token && (
+          <div className="topbar-actions">
+            {dashboard?.setupComplete && setupMode === 'none' && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setSetupMode('edit')}
+              >
+                Edit Setup
+              </button>
+            )}
+            <button type="button" className="btn btn-secondary btn-sm" onClick={handleSignOut}>
+              Sign Out
             </button>
-          ) : (
-            <button type="button" className="btn btn-secondary btn-sm" onClick={handleLoadDemo}>
-              Load Demo
-            </button>
-          )}
-          {dashboard?.setupComplete && (
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => setEditingSetup((v) => !v)}
-            >
-              {editingSetup ? 'Back' : 'Edit Setup'}
-            </button>
-          )}
-        </div>
-      </header>
-
-      <main>
-        {isDemoMode && (
-          <div className="banner banner-warn" style={{ marginTop: 0 }}>
-            Viewing sample demo (<strong>demo-home</strong>). Your real meter data stays separate.
           </div>
         )}
+      </header>
 
+      {token && meters.length > 0 && (
+        <nav className="meter-bar" aria-label="Your electricity meters">
+          {meters.map((m) => (
+            <button
+              key={m.meterId}
+              type="button"
+              className={`btn btn-sm ${
+                currentMeterId === m.meterId && setupMode !== 'add' ? 'btn-primary' : 'btn-secondary'
+              }`}
+              onClick={() => {
+                setSetupMode('none');
+                setActiveMeterId(m.meterId);
+                setStoredMeterId(m.meterId);
+              }}
+            >
+              {m.purpose === 'office' ? 'Office:' : 'Home:'} {m.householdName}
+            </button>
+          ))}
+          <button
+            type="button"
+            className={`btn btn-sm ${setupMode === 'add' ? 'btn-primary' : 'btn-secondary'}`}
+            onClick={() => setSetupMode('add')}
+          >
+            + Add Meter
+          </button>
+        </nav>
+      )}
+
+      <main>
         {error && (
           <div className="banner banner-danger" role="alert">
             {error}
           </div>
         )}
 
-        {loading && !dashboard ? (
-          <section className="card">
-            <p>Loading Meter Mitra...</p>
-          </section>
-        ) : !dashboard?.setupComplete || editingSetup ? (
-          <SetupScreen
-            userId={activeUserId}
-            initialUser={dashboard?.user}
-            onComplete={(updated) => {
-              setDashboard(updated);
-              setEditingSetup(false);
+        {!token ? (
+          <AuthScreen
+            onAuthenticated={({ account: acct, meters: acctMeters }) => {
+              setToken(getStoredToken());
+              setAccount(acct);
+              setMeters(acctMeters);
+              const firstMid = acctMeters[0]?.meterId || null;
+              setActiveMeterId(firstMid);
+              setStoredMeterId(firstMid);
+              setSetupMode('none');
+              setError(null);
             }}
-            onReset={(resetDash) => {
-              setDashboard(resetDash);
-              setEditingSetup(false);
-            }}
-            onCancel={dashboard?.setupComplete ? () => setEditingSetup(false) : undefined}
           />
-        ) : (
+        ) : loading && !dashboard ? (
+          <section className="card">
+            <p>Loading your meters...</p>
+          </section>
+        ) : showSetup ? (
+          <SetupScreen
+            initialUser={setupMode === 'edit' ? dashboard?.user : undefined}
+            onComplete={applyDashboardUpdate}
+            onReset={applyDashboardUpdate}
+            onCancel={dashboard?.setupComplete ? () => setSetupMode('none') : undefined}
+          />
+        ) : dashboard && currentMeterId ? (
           <>
             <Dashboard data={dashboard} />
-            <WhatToCut userId={activeUserId} data={dashboard} onUpdated={setDashboard} />
-            <AlertPreview userId={activeUserId} data={dashboard} />
+            <WhatToCut userId={currentMeterId} data={dashboard} onUpdated={applyDashboardUpdate} />
+            <AlertPreview userId={currentMeterId} data={dashboard} />
           </>
-        )}
+        ) : null}
       </main>
 
-      {dashboard?.setupComplete && !editingSetup && (
+      {token && dashboard?.setupComplete && !showSetup && currentMeterId && (
         <div className="sticky-snap-bar">
           <button type="button" className="btn btn-primary btn-full" onClick={() => setSnapOpen(true)}>
             Snap Meter Photo
@@ -135,13 +188,15 @@ export default function App() {
         </div>
       )}
 
-      <SnapMeterModal
-        userId={activeUserId}
-        open={snapOpen}
-        previousReading={latestReading}
-        onClose={() => setSnapOpen(false)}
-        onSaved={(updated) => setDashboard(updated)}
-      />
+      {currentMeterId && (
+        <SnapMeterModal
+          meterId={currentMeterId}
+          open={snapOpen}
+          previousReading={latestReading}
+          onClose={() => setSnapOpen(false)}
+          onSaved={applyDashboardUpdate}
+        />
+      )}
     </div>
   );
 }

@@ -17,7 +17,7 @@ export function Dashboard({ data }: Props) {
   const targetLimit = risk.targetSlabLimit;
   const readings = data.readings || [];
 
-  const slabMarkerUnits = 100;
+  const slabMarkerUnits = data.user?.connectionType === 'COMMERCIAL_LT_II' ? 200 : 100;
   const maxBar = Math.max(forecast.projectedUnits, slabMarkerUnits, 1);
   const usedPct = Math.min(100, (forecast.unitsUsedSoFar / maxBar) * 100);
   const projDelta = Math.max(0, forecast.projectedUnits - forecast.unitsUsedSoFar);
@@ -30,13 +30,25 @@ export function Dashboard({ data }: Props) {
   const overPct = Math.min(100 - usedPct - safeExtraPct, (overUnits / maxBar) * 100);
   const markerPct = Math.min(100, (slabMarkerUnits / maxBar) * 100);
 
+  const connectionLabel =
+    data.user?.connectionType === 'COMMERCIAL_LT_II'
+      ? 'Office Commercial LT-II'
+      : data.user?.connectionType === 'THREE_PHASE'
+        ? 'Home 3-Phase'
+        : 'Home 1-Phase';
+
   return (
     <>
       <section className={`card hero-card status-${risk.severity}`} aria-labelledby="forecast-heading">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-          <h2 id="forecast-heading" style={{ margin: 0 }}>
-            {data.user?.householdName}
-          </h2>
+          <div>
+            <h2 id="forecast-heading" style={{ margin: 0 }}>
+              {data.user?.householdName}
+            </h2>
+            <span className="hint">
+              {data.user?.purpose === 'office' ? 'Office / Commercial' : 'Home / Residential'} · {connectionLabel}
+            </span>
+          </div>
           <span
             className={`pill ${
               !forecast.forecastReady
@@ -116,7 +128,7 @@ export function Dashboard({ data }: Props) {
               </div>
               <div className="slab-marker-label-row">
                 <span className="slab-marker-label" style={{ left: `${markerPct}%` }}>
-                  100 u slab
+                  {slabMarkerUnits} u slab
                 </span>
               </div>
               <div className="slab-legend">
@@ -131,7 +143,7 @@ export function Dashboard({ data }: Props) {
                 <strong>Before-the-Bill Warning:</strong> You are projected to cross the{' '}
                 <strong>{targetLimit.toFixed(0)}-unit</strong> slab by{' '}
                 <strong>{risk.excessUnits.toFixed(0)} units</strong>. Marginal unit cost jumps to{' '}
-                <strong>₹{bill.marginalUnitCostWithDuty.toFixed(2)}/unit</strong> (incl. wheeling &amp; 16% duty).
+                <strong>₹{bill.marginalUnitCostWithDuty.toFixed(2)}/unit</strong> (incl. wheeling &amp; {bill.electricityDutyPct}% duty).
               </div>
             )}
           </>
@@ -156,7 +168,7 @@ export function Dashboard({ data }: Props) {
               </thead>
               <tbody>
                 <tr>
-                  <td>Fixed Charge ({data.user?.connectionType === 'THREE_PHASE' ? '3-Phase' : '1-Phase'})</td>
+                  <td>Fixed Charge ({connectionLabel})</td>
                   <td>₹{bill.fixedCharge.toFixed(2)}</td>
                 </tr>
                 {bill.slabBreakdown

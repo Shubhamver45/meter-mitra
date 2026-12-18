@@ -7,6 +7,7 @@ APPLIANCE_CATALOG = {
     "ac": {
         "id": "ac",
         "name": "Air Conditioner (1.5T)",
+        "purposes": ["home"],
         "kwhPerHour": 1.2,
         "maxCutMinutesPerDay": 240,
         "actionTemplate": "Cut AC use by about {minutes} min/day (or raise temp 24°C to 26°C)",
@@ -15,6 +16,7 @@ APPLIANCE_CATALOG = {
     "geyser": {
         "id": "geyser",
         "name": "Water Geyser (2 kW)",
+        "purposes": ["home"],
         "kwhPerHour": 2.0,
         "maxCutMinutesPerDay": 60,
         "actionTemplate": "Cut geyser use by about {minutes} min/day",
@@ -23,6 +25,7 @@ APPLIANCE_CATALOG = {
     "motor_pump": {
         "id": "motor_pump",
         "name": "Water Motor Pump",
+        "purposes": ["home", "office"],
         "kwhPerHour": 0.6,
         "maxCutMinutesPerDay": 60,
         "actionTemplate": "Trim motor pump run by ~{minutes} min/day (avoid tank overflow)",
@@ -31,6 +34,7 @@ APPLIANCE_CATALOG = {
     "iron": {
         "id": "iron",
         "name": "Electric Iron (1 kW)",
+        "purposes": ["home"],
         "kwhPerHour": 0.9,
         "maxCutMinutesPerDay": 45,
         "actionTemplate": "Batch ironing to save ~{minutes} min/day",
@@ -39,13 +43,56 @@ APPLIANCE_CATALOG = {
     "fridge": {
         "id": "fridge",
         "name": "Refrigerator",
+        "purposes": ["home", "office"],
         "kwhPerHour": 0.06,
         "maxCutMinutesPerDay": 0,
         "tipOnly": True,
         "actionTemplate": "Keep fridge on medium setting and avoid warm food inside (~0.25 units/day saved)",
         "mrShort": "फ्रीज मध्यम सेटिंगवर ठेवा",
     },
+    "office_ac": {
+        "id": "office_ac",
+        "name": "Office AC (1.5–2T)",
+        "purposes": ["office"],
+        "kwhPerHour": 1.5,
+        "maxCutMinutesPerDay": 240,
+        "actionTemplate": "Cut Office AC by ~{minutes} min/day (shut off 30 min before closing)",
+        "mrShort": "ऑफिस AC रोज सुमारे {minutes} मिनिटे कमी वापरा",
+    },
+    "workstations": {
+        "id": "workstations",
+        "name": "Desktops & Monitors",
+        "purposes": ["office"],
+        "kwhPerHour": 0.5,
+        "maxCutMinutesPerDay": 180,
+        "actionTemplate": "Put idle PCs/monitors to sleep ~{minutes} min earlier each day",
+        "mrShort": "ऑफिसचे संगणक रोज ~{minutes} मिनिटे आधी बंद करा",
+    },
+    "kettle_dispenser": {
+        "id": "kettle_dispenser",
+        "name": "Water Dispenser / Kettle",
+        "purposes": ["office"],
+        "kwhPerHour": 1.2,
+        "maxCutMinutesPerDay": 90,
+        "actionTemplate": "Switch off hot-water dispenser overnight to save ~{minutes} min/day of heating",
+        "mrShort": "रात्री वॉटर डिस्पेंसर बंद ठेवून रोज ~{minutes} मिनिटे वाचवा",
+    },
+    "office_lights": {
+        "id": "office_lights",
+        "name": "Shop / Office Lighting & Signage",
+        "purposes": ["office"],
+        "kwhPerHour": 0.4,
+        "maxCutMinutesPerDay": 180,
+        "actionTemplate": "Turn off unoccupied bay lights & signage ~{minutes} min earlier",
+        "mrShort": "रिकाम्या भागातील दिवे रोज ~{minutes} मिनिटे आधी बंद करा",
+    },
 }
+
+
+def get_appliance_catalog(purpose: str = "home") -> List[Dict[str, Any]]:
+    """Return appliance options tailored for 'home' or 'office'."""
+    norm = "office" if (purpose or "").lower() == "office" else "home"
+    return [spec for spec in APPLIANCE_CATALOG.values() if norm in spec.get("purposes", ["home"])]
 
 
 def build_what_to_cut(
@@ -61,7 +108,7 @@ def build_what_to_cut(
             "forecastReady": False,
             "excessUnits": 0.0,
             "dailyUnitsToCut": 0.0,
-            "headline": "Tick the appliances in your home. Suggestions appear once your forecast is ready.",
+            "headline": "Tick the appliances in your meter setup. Suggestions appear once your forecast is ready.",
             "recommendations": [],
         }
 
@@ -90,8 +137,17 @@ def build_what_to_cut(
     recommendations: List[Dict[str, Any]] = []
     remaining_daily_cut = daily_units_to_cut
 
-    # Order controllable high-draw appliances first.
-    priority = ["ac", "geyser", "iron", "motor_pump", "fridge"]
+    priority = [
+        "ac",
+        "office_ac",
+        "geyser",
+        "kettle_dispenser",
+        "iron",
+        "motor_pump",
+        "workstations",
+        "office_lights",
+        "fridge",
+    ]
     ordered_chosen = sorted(
         chosen,
         key=lambda k: priority.index(k) if k in priority else 99,
@@ -117,7 +173,6 @@ def build_what_to_cut(
         rounded_minutes = max(5, min(spec["maxCutMinutesPerDay"], ((raw_minutes + 4) // 5) * 5))
         units_saved_day = round(rounded_minutes * kwh_per_min, 2)
 
-        # Also compute a combined plan share if multiple controllable appliances exist.
         share_minutes = int(round(remaining_daily_cut / kwh_per_min))
         share_minutes = max(5, min(spec["maxCutMinutesPerDay"], ((share_minutes + 4) // 5) * 5))
         remaining_daily_cut = max(0.0, remaining_daily_cut - share_minutes * kwh_per_min)
@@ -156,7 +211,7 @@ def compose_alert_messages(
             "alertType": "SNAP_REMINDER",
             "subject": f"Meter Mitra: Time to snap today's meter reading ({household_name})",
             "englishBody": (
-                f"Hi {household_name}, it has been {forecast.get('elapsedDays', 0)} days since your setup. "
+                f"Hi {household_name}, it has been {forecast.get('elapsedDays', 0)} days since your last check. "
                 "Snap a quick kWh photo of your meter so Meter Mitra can forecast this month's slab."
             ),
             "marathiBody": (

@@ -1,82 +1,147 @@
-import type { AnalyzeMeterResponse, DashboardResponse } from './types';
+import type {
+  AccountInfo,
+  AnalyzeMeterResponse,
+  DashboardResponse,
+  MeterSummary,
+} from './types';
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/$/, '');
-const REAL_USER_STORAGE_KEY = 'meterMitraRealUserId';
-export const DEMO_USER_ID = 'demo-home';
+const TOKEN_STORAGE_KEY = 'meterMitraSessionToken';
+const ACTIVE_METER_KEY = 'meterMitraActiveMeterId';
 
-export function getOrCreateRealUserId(): string {
+export class AuthError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'AuthError';
+  }
+}
+
+export function getStoredToken(): string | null {
   try {
-    const existing = window.localStorage.getItem(REAL_USER_STORAGE_KEY);
-    if (existing && existing !== DEMO_USER_ID) {
-      return existing;
-    }
-    const suffix =
-      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-        ? crypto.randomUUID().slice(0, 8)
-        : Math.random().toString(36).slice(2, 10);
-    const created = `home-${suffix}`;
-    window.localStorage.setItem(REAL_USER_STORAGE_KEY, created);
-    return created;
+    return window.localStorage.getItem(TOKEN_STORAGE_KEY);
   } catch {
-    return 'home-local';
+    return null;
+  }
+}
+
+export function setStoredToken(token: string | null): void {
+  try {
+    if (token) {
+      window.localStorage.setItem(TOKEN_STORAGE_KEY, token);
+    } else {
+      window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+      window.localStorage.removeItem(ACTIVE_METER_KEY);
+    }
+  } catch {
+    // Ignore storage failures in restricted contexts.
+  }
+}
+
+export function getStoredMeterId(): string | null {
+  try {
+    return window.localStorage.getItem(ACTIVE_METER_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredMeterId(meterId: string | null): void {
+  try {
+    if (meterId) {
+      window.localStorage.setItem(ACTIVE_METER_KEY, meterId);
+    } else {
+      window.localStorage.removeItem(ACTIVE_METER_KEY);
+    }
+  } catch {
+    // Ignore storage failures.
   }
 }
 
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const token = getStoredToken();
   const res = await fetch(`${API_BASE}${path}`, {
     ...init,
     headers: {
       'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(init?.headers || {}),
     },
   });
   const data = await res.json();
+  if (res.status === 401 && path !== '/auth/login') {
+    setStoredToken(null);
+    throw new AuthError(data.error || 'Session expired. Please sign in again.');
+  }
   if (!res.ok) {
     throw new Error(data.error || `Request failed (${res.status})`);
   }
   return data as T;
 }
 
-export function fetchDashboard(userId: string): Promise<DashboardResponse> {
-  return requestJson<DashboardResponse>(`/dashboard?userId=${encodeURIComponent(userId)}`);
+export async function registerAccount(payload: {
+  identifier: string;
+  pin: string;
+  displayName: string;
+}): Promise<{ token: string; account: AccountInfo; meters: MeterSummary[] }> {
+  const data = await requestJson<{ token: string; account: AccountInfo; meters: MeterSummary[] }>(
+    '/auth/register',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
+  setStoredToken(data.token);
+  return data;
 }
 
-export function submitSetup(
-  userId: string,
-  payload: {
-    householdName: string;
-    baselineReading: number;
-    baselineDate: string;
-    connectionType: 'SINGLE_PHASE' | 'THREE_PHASE';
-    cycleDays: number;
-    email?: string;
-    todayDate?: string;
-  },
-): Promise<DashboardResponse> {
+export async function loginAccount(payload: {
+  identifier: string;
+  pin: string;
+}): Promise<{ token: string; account: AccountInfo; meters: MeterSummary[] }> {
+  const data = await requestJson<{ token: string; account: AccountInfo; meters: MeterSummary[] }>(
+    '/auth/login',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
+  setStoredToken(data.token);
+  return data;
+}
+
+export function fetchDashboard(meterId?: string | null): Promise<DashboardResponse> {
+  const query = meterId ? `?meterId=${encodeURIComponent(meterId)}` : '';
+  return requestJson<DashboardResponse>(`/dashboard${query}`);
+}
+
+export function submitSetup(payload: {
+  meterId?: string;
+  purpose: 'home' | 'office';
+  householdName: string;
+  baselineReading: number;
+  baselineDate: string;
+  connectionType: 'SINGLE_PHASE' | 'THREE_PHASE' | 'COMMERCIAL_LT_II';
+  cycleDays: number;
+  email?: string;
+  todayDate?: string;
+}): Promise<DashboardResponse> {
   return requestJson<DashboardResponse>('/setup', {
     method: 'POST',
-    body: JSON.stringify({ userId, ...payload }),
+    body: JSON.stringify(payload),
   });
 }
 
-export function resetUserData(userId: string): Promise<DashboardResponse> {
+export function resetMeterData(meterId: string): Promise<DashboardResponse> {
   return requestJson<DashboardResponse>('/reset', {
     method: 'POST',
-    body: JSON.stringify({ userId }),
+    body: JSON.stringify({ meterId }),
   });
 }
 
-export function seedDemoScenario(): Promise<DashboardResponse> {
-  return requestJson<DashboardResponse>('/demo/seed', {
-    method: 'POST',
-    body: JSON.stringify({ userId: DEMO_USER_ID }),
-  });
-}
-
-export function updateAppliances(userId: string, appliances: string[]): Promise<DashboardResponse> {
+export function updateAppliances(meterId: string, appliances: string[]): Promise<DashboardResponse> {
   return requestJson<DashboardResponse>('/appliances', {
     method: 'POST',
-    body: JSON.stringify({ userId, appliances }),
+    body: JSON.stringify({ meterId, appliances }),
   });
 }
 
@@ -114,12 +179,10 @@ async function shrinkPhotoForUpload(file: File, maxWidth = 1600, quality = 0.85)
 }
 
 export async function uploadAndAnalyzeMeter(
-  userId: string,
-  file: File | null,
-  simulationMode?: 'clear' | 'glare' | 'non_kwh',
+  meterId: string,
+  file: File,
 ): Promise<{ s3Key: string; analysis: AnalyzeMeterResponse }> {
-  const preparedFile = file ? await shrinkPhotoForUpload(file, 1600, 0.85) : null;
-  const filename = preparedFile?.name || `demo-${simulationMode || 'clear'}.jpg`;
+  const preparedFile = await shrinkPhotoForUpload(file, 1600, 0.85);
   const uploadMeta = await requestJson<{
     uploadUrl: string;
     s3Key: string;
@@ -127,35 +190,32 @@ export async function uploadAndAnalyzeMeter(
     mode: string;
   }>('/upload-url', {
     method: 'POST',
-    body: JSON.stringify({ userId, filename }),
+    body: JSON.stringify({ meterId, filename: preparedFile.name }),
   });
 
-  if (preparedFile) {
-    const putUrl =
-      uploadMeta.mode === 'local' && uploadMeta.uploadUrl.startsWith('/api')
-        ? `${API_BASE}${uploadMeta.uploadUrl.replace(/^\/api/, '')}`
-        : uploadMeta.uploadUrl;
-    let putRes: Response;
-    try {
-      putRes = await fetch(putUrl, {
-        method: 'PUT',
-        headers: { 'Content-Type': uploadMeta.contentType },
-        body: preparedFile,
-      });
-    } catch {
-      throw new Error('Photo upload failed, please try again');
-    }
-    if (!putRes.ok) {
-      throw new Error('Photo upload failed, please try again');
-    }
+  const putUrl =
+    uploadMeta.mode === 'local' && uploadMeta.uploadUrl.startsWith('/api')
+      ? `${API_BASE}${uploadMeta.uploadUrl.replace(/^\/api/, '')}`
+      : uploadMeta.uploadUrl;
+  let putRes: Response;
+  try {
+    putRes = await fetch(putUrl, {
+      method: 'PUT',
+      headers: { 'Content-Type': uploadMeta.contentType },
+      body: preparedFile,
+    });
+  } catch {
+    throw new Error('Photo upload failed, please try again');
+  }
+  if (!putRes.ok) {
+    throw new Error('Photo upload failed, please try again');
   }
 
   const analysis = await requestJson<AnalyzeMeterResponse>('/analyze-meter', {
     method: 'POST',
     body: JSON.stringify({
-      userId,
+      meterId,
       s3Key: uploadMeta.s3Key,
-      simulationMode,
     }),
   });
 
@@ -163,7 +223,7 @@ export async function uploadAndAnalyzeMeter(
 }
 
 export function confirmMeterReading(
-  userId: string,
+  meterId: string,
   payload: {
     readingKwh: number;
     s3Key?: string;
@@ -175,12 +235,12 @@ export function confirmMeterReading(
 ): Promise<DashboardResponse> {
   return requestJson<DashboardResponse>('/readings', {
     method: 'POST',
-    body: JSON.stringify({ userId, ...payload }),
+    body: JSON.stringify({ meterId, ...payload }),
   });
 }
 
 export function sendTestAlert(
-  userId: string,
+  meterId: string,
   email?: string,
 ): Promise<{
   alert: DashboardResponse['alertPreview'];
@@ -188,6 +248,6 @@ export function sendTestAlert(
 }> {
   return requestJson('/alerts/test', {
     method: 'POST',
-    body: JSON.stringify({ userId, email }),
+    body: JSON.stringify({ meterId, email }),
   });
 }

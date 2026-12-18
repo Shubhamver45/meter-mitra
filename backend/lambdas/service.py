@@ -1,12 +1,22 @@
-"""Shared API request handler used by AWS API Gateway Lambda and local dev server."""
+"""Shared API request handler supporting 100+ users and multiple meters per account."""
 
+import json
 import math
 import os
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
-from core.appliances import APPLIANCE_CATALOG, build_what_to_cut, compose_alert_messages
+from core.appliances import build_what_to_cut, compose_alert_messages, get_appliance_catalog
+from core.auth import (
+    create_session_token,
+    hash_pin,
+    normalize_identifier,
+    validate_identifier,
+    verify_pin,
+    verify_session_token,
+)
 from core.forecast import forecast_cycle, parse_iso_dt
 from core.ocr_parser import (
     RETAKE_KWH_MESSAGE,
@@ -19,7 +29,6 @@ from core.tariff import DEFAULT_TARIFF_SCHEDULES, evaluate_slab_risk
 from lambdas.ocr_service import analyze_meter_photo
 
 
-DEFAULT_USER_ID = "demo-home"
 IST_TZ = timezone(timedelta(hours=5, minutes=30))
 
 
@@ -37,18 +46,76 @@ def _today_dates(client_today: Optional[str] = None) -> set:
     return dates
 
 
-def _compute_dashboard(user_id: str) -> Dict[str, Any]:
+def _slugify_meter_id(label: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", (label or "meter").lower()).strip("-")[:20] or "meter"
+    return f"{slug}-{uuid.uuid4().hex[:6]}"
+
+
+def _extract_bearer_token(headers: Optional[Dict[str, str]]) -> Optional[str]:
+    if not headers:
+        return None
+    for k, v in headers.items():
+        if k.lower() == "authorization" and isinstance(v, str):
+            parts = v.strip().split(" ", 1)
+            if len(parts) == 2 and parts[0].lower() == "bearer":
+                return parts[1].strip()
+    return None
+
+
+def _public_account(acct: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "accountId": acct["accountId"],
+        "identifier": acct.get("identifier", ""),
+        "displayName": acct.get("displayName", ""),
+        "createdAt": acct.get("createdAt", ""),
+    }
+
+
+def _list_account_meters(store: Any, account_id: str) -> List[Dict[str, Any]]:
+    acct = store.get_account(account_id)
+    if acct and isinstance(acct.get("meterIds"), list):
+        meters: List[Dict[str, Any]] = []
+        for mid in acct["meterIds"]:
+            m = store.get_user(f"{account_id}::{mid}")
+            if m:
+                meters.append(m)
+        if meters or acct["meterIds"] == []:
+            return meters
+    return store.list_meters_for_account(account_id)
+
+
+def _meter_summary(m: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "meterId": m.get("meterId") or m["userId"].split("::", 1)[-1],
+        "householdName": m.get("householdName", "My Meter"),
+        "purpose": m.get("purpose", "home"),
+        "connectionType": m.get("connectionType", "SINGLE_PHASE"),
+        "baselineReading": m.get("baselineReading"),
+        "baselineDate": m.get("baselineDate"),
+    }
+
+
+def _compute_dashboard(
+    user_id: Optional[str],
+    account: Optional[Dict[str, Any]] = None,
+    meters: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
     store = get_store()
-    user = store.get_user(user_id)
+    meter_summaries = [_meter_summary(m) for m in (meters or [])]
+
+    user = store.get_user(user_id) if user_id else None
     if not user:
         return {
             "setupComplete": False,
             "userId": user_id,
-            "applianceCatalog": list(APPLIANCE_CATALOG.values()),
+            "account": _public_account(account) if account else None,
+            "meters": meter_summaries,
+            "applianceCatalog": get_appliance_catalog("home"),
             "tariffs": DEFAULT_TARIFF_SCHEDULES,
         }
 
-    readings = store.list_readings(user_id)
+    purpose = user.get("purpose", "home")
+    readings = store.list_readings(user["userId"])
     conn_type = user.get("connectionType", "SINGLE_PHASE")
     cycle_days = int(user.get("cycleDays", 30))
     tariff = store.get_tariff(conn_type)
@@ -70,7 +137,11 @@ def _compute_dashboard(user_id: str) -> Dict[str, Any]:
     )
 
     appliances = user.get("appliances") if user.get("appliances") is not None else []
-    excess_for_cuts = slab_risk["excessUnits"] if (forecast["forecastReady"] and slab_risk["isCrossingSlab"]) else 0.0
+    excess_for_cuts = (
+        slab_risk["excessUnits"]
+        if (forecast["forecastReady"] and slab_risk["isCrossingSlab"])
+        else 0.0
+    )
     cuts = build_what_to_cut(
         excess_units=excess_for_cuts,
         days_remaining=forecast["daysRemaining"],
@@ -79,7 +150,7 @@ def _compute_dashboard(user_id: str) -> Dict[str, Any]:
     )
 
     alert_preview = compose_alert_messages(
-        household_name=user.get("householdName", "Your Home"),
+        household_name=user.get("householdName", "Your Meter"),
         forecast=forecast,
         slab_risk=slab_risk,
         cuts=cuts,
@@ -87,6 +158,8 @@ def _compute_dashboard(user_id: str) -> Dict[str, Any]:
 
     return {
         "setupComplete": True,
+        "account": _public_account(account) if account else None,
+        "meters": meter_summaries,
         "user": user,
         "readings": readings,
         "tariff": tariff,
@@ -94,7 +167,7 @@ def _compute_dashboard(user_id: str) -> Dict[str, Any]:
         "slabRisk": slab_risk,
         "whatToCut": cuts,
         "alertPreview": alert_preview,
-        "applianceCatalog": list(APPLIANCE_CATALOG.values()),
+        "applianceCatalog": get_appliance_catalog(purpose),
     }
 
 
@@ -112,8 +185,23 @@ def _publish_sns_alert(subject: str, body: str, email: Optional[str] = None) -> 
     region = os.environ.get("AWS_REGION", "ap-south-1")
     sns = boto3.client("sns", region_name=region)
     if email:
-        sns.subscribe(TopicArn=topic_arn, Protocol="email", Endpoint=email)
-    resp = sns.publish(TopicArn=topic_arn, Subject=subject[:100], Message=body)
+        # Per-email SNS filter policy ensures each user only receives their own meter alerts.
+        sns.subscribe(
+            TopicArn=topic_arn,
+            Protocol="email",
+            Endpoint=email,
+            Attributes={"FilterPolicy": json.dumps({"targetEmail": [email.lower()]})},
+        )
+        msg_attrs = {"targetEmail": {"DataType": "String", "StringValue": email.lower()}}
+    else:
+        msg_attrs = {}
+
+    resp = sns.publish(
+        TopicArn=topic_arn,
+        Subject=subject[:100],
+        Message=body,
+        MessageAttributes=msg_attrs,
+    )
     return {
         "delivered": True,
         "mode": "aws_sns",
@@ -121,17 +209,48 @@ def _publish_sns_alert(subject: str, body: str, email: Optional[str] = None) -> 
     }
 
 
+def _resolve_context(
+    store: Any,
+    query: Dict[str, str],
+    body: Dict[str, Any],
+    headers: Optional[Dict[str, str]],
+) -> Tuple[Optional[int], Optional[Dict[str, Any]], Optional[Dict[str, Any]], Optional[str]]:
+    """Resolve authenticated account + active meter storage key, or direct userId if unauthenticated test."""
+    token = _extract_bearer_token(headers)
+    if token is not None:
+        payload = verify_session_token(token)
+        if not payload:
+            return 401, {"error": "Session expired or invalid. Please sign in again."}, None, None
+        account = store.get_account(payload["sub"])
+        if not account:
+            return 401, {"error": "Account not found. Please sign in again."}, None, None
+        meter_id = (
+            query.get("meterId")
+            or body.get("meterId")
+            or (account.get("meterIds") or [None])[0]
+        )
+        storage_id = f"{account['accountId']}::{meter_id}" if meter_id else None
+        return None, None, account, storage_id
+
+    # If client didn't send Authorization header, require auth on protected routes unless explicit userId provided (tests).
+    explicit_uid = query.get("userId") or body.get("userId")
+    if explicit_uid:
+        return None, None, None, str(explicit_uid)
+
+    return 401, {"error": "Please sign in to access your meters."}, None, None
+
+
 def handle_request(
     method: str,
     path: str,
     query: Optional[Dict[str, str]] = None,
     body: Optional[Dict[str, Any]] = None,
+    headers: Optional[Dict[str, str]] = None,
 ) -> Tuple[int, Dict[str, Any]]:
     """Route HTTP requests for Meter Mitra API."""
     query = query or {}
     body = body or {}
     store = get_store()
-    user_id = query.get("userId") or body.get("userId") or DEFAULT_USER_ID
     clean_path = "/" + path.strip("/")
 
     if method == "GET" and clean_path == "/health":
@@ -144,8 +263,76 @@ def handle_request(
             "defaults": DEFAULT_TARIFF_SCHEDULES,
         }
 
+    # --- Authentication endpoints for 100+ users ---
+    if method == "POST" and clean_path == "/auth/register":
+        identifier = str(body.get("identifier") or "").strip()
+        pin = str(body.get("pin") or "").strip()
+        display_name = str(body.get("displayName") or "").strip() or "Meter Mitra User"
+
+        id_err = validate_identifier(identifier)
+        if id_err:
+            return 400, {"error": id_err}
+        if not re.match(r"^\d{4,6}$", pin):
+            return 400, {"error": "Choose a 4 to 6 digit numeric PIN."}
+
+        norm_id = normalize_identifier(identifier)
+        if store.get_account(norm_id):
+            return 409, {"error": "An account with this email or mobile already exists. Please sign in."}
+
+        creds = hash_pin(pin)
+        account = {
+            "accountId": norm_id,
+            "identifier": identifier.strip(),
+            "displayName": display_name,
+            "salt": creds["salt"],
+            "pinHash": creds["pinHash"],
+            "meterIds": [],
+            "createdAt": _utc_now_iso(),
+        }
+        store.put_account(account)
+        token = create_session_token(norm_id)
+        return 200, {
+            "token": token,
+            "account": _public_account(account),
+            "meters": [],
+        }
+
+    if method == "POST" and clean_path == "/auth/login":
+        identifier = str(body.get("identifier") or "").strip()
+        pin = str(body.get("pin") or "").strip()
+        if not identifier or not pin:
+            return 400, {"error": "Enter your email/mobile and PIN."}
+
+        norm_id = normalize_identifier(identifier)
+        account = store.get_account(norm_id)
+        if not account or not verify_pin(pin, account["salt"], account["pinHash"]):
+            return 401, {"error": "Incorrect email/mobile or PIN."}
+
+        token = create_session_token(norm_id)
+        meters = _list_account_meters(store, norm_id)
+        return 200, {
+            "token": token,
+            "account": _public_account(account),
+            "meters": [_meter_summary(m) for m in meters],
+        }
+
+    # Resolve account + active meter for all remaining routes.
+    err_status, err_body, account, user_id = _resolve_context(store, query, body, headers)
+    if err_status is not None and err_body is not None:
+        return err_status, err_body
+
+    if method == "GET" and clean_path == "/auth/me":
+        if not account:
+            return 401, {"error": "Please sign in."}
+        meters = _list_account_meters(store, account["accountId"])
+        return 200, {
+            "account": _public_account(account),
+            "meters": [_meter_summary(m) for m in meters],
+        }
+
     if method == "GET" and clean_path == "/dashboard":
-        return 200, _compute_dashboard(user_id)
+        meters = _list_account_meters(store, account["accountId"]) if account else []
+        return 200, _compute_dashboard(user_id, account=account, meters=meters)
 
     if method == "POST" and clean_path == "/setup":
         try:
@@ -157,6 +344,23 @@ def handle_request(
 
         if not math.isfinite(baseline_reading) or baseline_reading < 0:
             return 400, {"error": "baselineReading must be a valid non-negative number."}
+
+        purpose = "office" if str(body.get("purpose") or "").lower() == "office" else "home"
+        default_label = "My Office" if purpose == "office" else "My Home"
+        label = str(body.get("householdName") or "").strip() or default_label
+        default_conn = "COMMERCIAL_LT_II" if purpose == "office" else "SINGLE_PHASE"
+        conn_type = str(body.get("connectionType") or default_conn).upper()
+        if conn_type not in DEFAULT_TARIFF_SCHEDULES:
+            conn_type = default_conn
+
+        meter_id: Optional[str] = None
+        if account:
+            requested_mid = body.get("meterId")
+            meter_id = str(requested_mid).strip() if requested_mid else _slugify_meter_id(label)
+            user_id = f"{account['accountId']}::{meter_id}"
+
+        if not user_id:
+            return 400, {"error": "Missing meter or user identifier."}
 
         existing = store.get_user(user_id)
         baseline_changed = bool(
@@ -204,42 +408,74 @@ def handle_request(
                 else []
             )
         )
+        default_email = (
+            str(body.get("email") or "").strip()
+            or existing_dict.get("email")
+            or (account.get("identifier") if account and "@" in str(account.get("identifier", "")) else "")
+            or ""
+        )
         user = {
             "userId": user_id,
-            "householdName": str(body.get("householdName") or existing_dict.get("householdName") or "My Home"),
+            "accountId": account["accountId"] if account else None,
+            "meterId": meter_id or user_id,
+            "purpose": purpose,
+            "householdName": label,
             "baselineReading": round(baseline_reading, 2),
             "baselineDate": baseline_date,
-            "connectionType": str(body.get("connectionType") or "SINGLE_PHASE").upper(),
-            "cycleDays": int(body.get("cycleDays") or 30),
+            "connectionType": conn_type,
+            "cycleDays": max(1, min(60, int(body.get("cycleDays") or 30))),
             "appliances": default_appliances,
-            "email": body.get("email") or existing_dict.get("email") or "",
+            "email": default_email,
+            "createdAt": existing_dict.get("createdAt") or _utc_now_iso(),
             "updatedAt": _utc_now_iso(),
         }
         store.put_user(user)
-        return 200, _compute_dashboard(user_id)
+
+        if account and meter_id:
+            meter_ids = list(account.get("meterIds") or [])
+            if meter_id not in meter_ids:
+                meter_ids.append(meter_id)
+                account["meterIds"] = meter_ids
+                store.put_account(account)
+
+        meters = _list_account_meters(store, account["accountId"]) if account else []
+        return 200, _compute_dashboard(user_id, account=account, meters=meters)
 
     if method == "POST" and clean_path == "/reset":
+        if not user_id:
+            return 400, {"error": "No meter selected to reset."}
         store.delete_user(user_id)
         store.clear_readings(user_id)
+        if account:
+            mid = user_id.split("::", 1)[-1]
+            account["meterIds"] = [m for m in (account.get("meterIds") or []) if m != mid]
+            store.put_account(account)
+            meters = _list_account_meters(store, account["accountId"])
+            next_uid = f"{account['accountId']}::{meters[0]['meterId']}" if meters else None
+            return 200, _compute_dashboard(next_uid, account=account, meters=meters)
         return 200, _compute_dashboard(user_id)
 
     if method == "POST" and clean_path == "/appliances":
-        user = store.get_user(user_id)
+        user = store.get_user(user_id) if user_id else None
         if not user:
-            return 404, {"error": "Complete 30-second setup first."}
+            return 404, {"error": "Complete meter setup first."}
         appliances = body.get("appliances")
         if not isinstance(appliances, list):
             return 400, {"error": "appliances must be a list"}
         user["appliances"] = [str(a) for a in appliances]
         user["updatedAt"] = _utc_now_iso()
         store.put_user(user)
-        return 200, _compute_dashboard(user_id)
+        meters = _list_account_meters(store, account["accountId"]) if account else []
+        return 200, _compute_dashboard(user_id, account=account, meters=meters)
 
     if method == "POST" and clean_path == "/upload-url":
+        if not user_id:
+            return 400, {"error": "Select or create a meter before uploading a photo."}
         filename = str(body.get("filename") or "meter.jpg")
         ext = "png" if filename.lower().endswith(".png") else "jpg"
         content_type = "image/png" if ext == "png" else "image/jpeg"
-        s3_key = f"meters/{user_id}/{uuid.uuid4().hex}.{ext}"
+        safe_prefix = re.sub(r"[^a-zA-Z0-9_-]", "_", user_id)
+        s3_key = f"meters/{safe_prefix}/{uuid.uuid4().hex}.{ext}"
         bucket = os.environ.get("PHOTOS_BUCKET")
 
         if bucket:
@@ -266,8 +502,12 @@ def handle_request(
         }
 
     if method == "POST" and clean_path == "/analyze-meter":
-        s3_key = str(body.get("s3Key") or "local/demo.jpg")
-        simulation_mode = body.get("simulationMode")
+        if not user_id:
+            return 400, {"error": "Select or create a meter first."}
+        s3_key = str(body.get("s3Key") or "").strip()
+        if not s3_key:
+            return 400, {"error": "Photo upload failed, please try again"}
+
         user = store.get_user(user_id)
         readings = store.list_readings(user_id) if user else []
         prev_reading = (
@@ -289,8 +529,13 @@ def handle_request(
         ocr_result = analyze_meter_photo(
             s3_key=s3_key,
             previous_reading=prev_reading,
-            simulation_mode=simulation_mode,
         )
+        if ocr_result.get("cloudOcrUnavailable"):
+            return 200, {
+                **ocr_result,
+                "previousReading": prev_reading,
+                "sanity": None,
+            }
         if ocr_result.get("uploadFailed"):
             return 400, {
                 **ocr_result,
@@ -330,9 +575,9 @@ def handle_request(
         }
 
     if method == "POST" and clean_path == "/readings":
-        user = store.get_user(user_id)
+        user = store.get_user(user_id) if user_id else None
         if not user:
-            return 404, {"error": "Complete 30-second setup first."}
+            return 404, {"error": "Complete meter setup first."}
         try:
             reading_kwh = float(body["readingKwh"])
         except (KeyError, ValueError, TypeError):
@@ -374,13 +619,15 @@ def handle_request(
             "sanityOverride": bool(body.get("overrideConfirmed", False)),
         }
         store.add_reading(entry)
-        return 200, _compute_dashboard(user_id)
+        meters = _list_account_meters(store, account["accountId"]) if account else []
+        return 200, _compute_dashboard(user_id, account=account, meters=meters)
 
     if method == "POST" and clean_path == "/alerts/test":
-        dashboard = _compute_dashboard(user_id)
+        meters = _list_account_meters(store, account["accountId"]) if account else []
+        dashboard = _compute_dashboard(user_id, account=account, meters=meters)
         if not dashboard.get("setupComplete"):
-            return 404, {"error": "Complete setup before sending alerts."}
-        email = body.get("email") or dashboard["user"].get("email")
+            return 404, {"error": "Complete meter setup before sending alerts."}
+        email = str(body.get("email") or dashboard["user"].get("email") or "").strip()
         if email and email != dashboard["user"].get("email"):
             dashboard["user"]["email"] = email
             store.put_user(dashboard["user"])
@@ -388,47 +635,5 @@ def handle_request(
         full_body = f"{alert['englishBody']}\n\n---\n{alert['marathiBody']}"
         delivery = _publish_sns_alert(alert["subject"], full_body, email=email or None)
         return 200, {"alert": alert, "delivery": delivery}
-
-    if method == "POST" and clean_path == "/demo/seed":
-        # Always seed under 'demo-home' so demo data never mixes with real browser user IDs.
-        demo_uid = DEFAULT_USER_ID
-        now = datetime.now(timezone.utc)
-        baseline_dt = now.replace(hour=9, minute=0, second=0, microsecond=0)
-        start_dt = baseline_dt - timedelta(days=12)
-        user = {
-            "userId": demo_uid,
-            "householdName": "Kulkarni Family (Pune · Winter)",
-            "baselineReading": 4420.0,
-            "baselineDate": start_dt.strftime("%Y-%m-%d"),
-            "connectionType": "SINGLE_PHASE",
-            "cycleDays": 30,
-            "appliances": ["geyser", "fridge", "iron"],
-            "email": body.get("email") or "",
-            "updatedAt": _utc_now_iso(),
-        }
-        store.put_user(user)
-        store.clear_readings(demo_uid)
-        sample_snaps = [
-            (3, 4430.5, "rekognition", 96.4),
-            (7, 4445.0, "rekognition", 94.8),
-            (10, 4458.5, "bedrock_vision", 93.5),
-            (12, 4469.0, "rekognition", 97.1),
-        ]
-        for day_offset, val, prov, conf in sample_snaps:
-            ts = (start_dt + timedelta(days=day_offset)).isoformat().replace("+00:00", "Z")
-            store.add_reading(
-                {
-                    "userId": demo_uid,
-                    "timestamp": ts,
-                    "readingId": f"demo-{day_offset}",
-                    "readingKwh": val,
-                    "s3Key": f"demo/day-{day_offset}.jpg",
-                    "ocrProvider": prov,
-                    "ocrConfidence": conf,
-                    "userEdited": False,
-                    "sanityOverride": False,
-                }
-            )
-        return 200, _compute_dashboard(demo_uid)
 
     return 404, {"error": f"Unknown route: {method} {clean_path}"}

@@ -1,3 +1,19 @@
+export interface AccountInfo {
+  accountId: string;
+  identifier: string;
+  displayName: string;
+  createdAt?: string;
+}
+
+export interface MeterSummary {
+  meterId: string;
+  householdName: string;
+  purpose: 'home' | 'office';
+  connectionType: 'SINGLE_PHASE' | 'THREE_PHASE' | 'COMMERCIAL_LT_II';
+  baselineReading: number;
+  baselineDate: string;
+}
+
 export interface SlabBreakdown {
   label: string;
   scaledMin: number;
@@ -72,6 +88,7 @@ export interface CutRecommendation {
 
 export interface WhatToCut {
   needsCut: boolean;
+  forecastReady?: boolean;
   excessUnits: number;
   dailyUnitsToCut: number;
   headline: string;
@@ -96,10 +113,12 @@ export interface MeterReading {
 
 export interface UserProfile {
   userId: string;
+  meterId: string;
+  purpose: 'home' | 'office';
   householdName: string;
   baselineReading: number;
   baselineDate: string;
-  connectionType: 'SINGLE_PHASE' | 'THREE_PHASE';
+  connectionType: 'SINGLE_PHASE' | 'THREE_PHASE' | 'COMMERCIAL_LT_II';
   cycleDays: number;
   appliances: string[];
   email?: string;
@@ -107,7 +126,8 @@ export interface UserProfile {
 
 export interface DashboardResponse {
   setupComplete: boolean;
-  userId?: string;
+  account?: AccountInfo | null;
+  meters: MeterSummary[];
   user?: UserProfile;
   readings?: MeterReading[];
   tariff?: {
@@ -126,8 +146,10 @@ export interface DashboardResponse {
 }
 
 export interface AnalyzeMeterResponse {
-  provider: 'rekognition' | 'bedrock_vision';
+  provider: 'rekognition' | 'bedrock_vision' | 'manual';
   bedrockFallbackUsed: boolean;
+  cloudOcrUnavailable?: boolean;
+  uploadFailed?: boolean;
   readingKwh: number | null;
   confidence: number;
   screen: {

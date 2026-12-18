@@ -94,6 +94,19 @@ body {
   flex-wrap: wrap;
 }
 
+.meter-bar {
+  display: flex;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.9rem;
+}
+
+.auth-tabs {
+  display: flex;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+}
+
 .card {
   background: var(--surface);
   border: 1px solid var(--border);

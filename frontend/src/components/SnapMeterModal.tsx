@@ -3,14 +3,14 @@ import { confirmMeterReading, uploadAndAnalyzeMeter } from '../api';
 import type { AnalyzeMeterResponse, DashboardResponse } from '../types';
 
 interface Props {
-  userId: string;
+  meterId: string;
   open: boolean;
   previousReading?: number;
   onClose: () => void;
   onSaved: (dashboard: DashboardResponse) => void;
 }
 
-export function SnapMeterModal({ userId, open, previousReading, onClose, onSaved }: Props) {
+export function SnapMeterModal({ meterId, open, previousReading, onClose, onSaved }: Props) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [s3Key, setS3Key] = useState<string>('');
@@ -42,20 +42,20 @@ export function SnapMeterModal({ userId, open, previousReading, onClose, onSaved
     onClose();
   }
 
-  async function runAnalysis(file: File | null, simMode?: 'clear' | 'glare' | 'non_kwh') {
+  async function runAnalysis(file: File) {
     setAnalyzing(true);
     setError(null);
+    setAnalysis(null);
+    setReadingInput('');
+    setInitialOcrReading(null);
     setOverrideConfirmed(false);
     try {
-      const { s3Key: key, analysis: res } = await uploadAndAnalyzeMeter(userId, file, simMode);
+      const { s3Key: key, analysis: res } = await uploadAndAnalyzeMeter(meterId, file);
       setS3Key(key);
       setAnalysis(res);
       if (res.readingKwh !== null && res.readingKwh !== undefined) {
         setReadingInput(String(res.readingKwh));
         setInitialOcrReading(res.readingKwh);
-      } else {
-        setReadingInput('');
-        setInitialOcrReading(null);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'OCR analysis failed.');
@@ -88,7 +88,7 @@ export function SnapMeterModal({ userId, open, previousReading, onClose, onSaved
     setSaving(true);
     setError(null);
     try {
-      const updated = await confirmMeterReading(userId, {
+      const updated = await confirmMeterReading(meterId, {
         readingKwh: numeric,
         s3Key,
         ocrProvider: analysis?.provider || 'manual',
@@ -96,6 +96,12 @@ export function SnapMeterModal({ userId, open, previousReading, onClose, onSaved
         userEdited: initialOcrReading === null || Math.abs(numeric - initialOcrReading) > 0.01,
         overrideConfirmed,
       });
+      setReadingInput('');
+      setAnalysis(null);
+      if (previewUrl) {
+        URL.revokeObjectURL(previewUrl);
+        setPreviewUrl(null);
+      }
       onSaved(updated);
       dialogRef.current?.close();
     } catch (err) {
@@ -149,66 +155,40 @@ export function SnapMeterModal({ userId, open, previousReading, onClose, onSaved
         )}
       </div>
 
-      <div>
-        <span className="hint" style={{ display: 'block', marginBottom: '0.35rem' }}>
-          Quick Test / Demo OCR Scenarios (no camera needed):
-        </span>
-        <div className="demo-sim-row">
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            disabled={analyzing}
-            onClick={() => runAnalysis(null, 'clear')}
-          >
-            Clear kWh
-          </button>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            disabled={analyzing}
-            onClick={() => runAnalysis(null, 'glare')}
-          >
-            Glare (Bedrock)
-          </button>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            disabled={analyzing}
-            onClick={() => runAnalysis(null, 'non_kwh')}
-          >
-            Wrong Screen
-          </button>
-        </div>
-      </div>
-
       {analyzing && (
         <div className="banner banner-warn" role="status" aria-live="polite">
-          Uploading to S3 and reading digits via Rekognition / Bedrock Vision...
+          Shrinking photo, uploading to S3, and reading digits...
         </div>
       )}
 
       {analysis && !analyzing && (
         <div
           className={`banner ${
-            !analysis.screen.isKwhScreen
-              ? 'banner-danger'
-              : analysis.bedrockFallbackUsed
-                ? 'banner-warn'
-                : 'banner-safe'
+            analysis.cloudOcrUnavailable
+              ? 'banner-warn'
+              : !analysis.screen.isKwhScreen
+                ? 'banner-danger'
+                : analysis.bedrockFallbackUsed
+                  ? 'banner-warn'
+                  : 'banner-safe'
           }`}
           role="status"
           aria-live="polite"
         >
           <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap' }}>
             <strong>
-              {analysis.provider === 'bedrock_vision'
-                ? 'Bedrock Vision Fallback'
-                : 'Amazon Rekognition OCR'}
+              {analysis.cloudOcrUnavailable
+                ? 'Manual Confirmation Mode'
+                : analysis.provider === 'bedrock_vision'
+                  ? 'AI-read (glare)'
+                  : 'Auto-read'}
             </strong>
-            <span>Confidence: {analysis.confidence.toFixed(0)}%</span>
+            {!analysis.cloudOcrUnavailable && (
+              <span>Confidence: {analysis.confidence.toFixed(0)}%</span>
+            )}
           </div>
           <p style={{ margin: '0.35rem 0 0' }}>{analysis.screen.message}</p>
-          {analysis.notes && (
+          {analysis.notes && analysis.notes !== analysis.screen.message && (
             <p className="hint" style={{ margin: '0.25rem 0 0' }}>
               {analysis.notes}
             </p>
@@ -259,7 +239,11 @@ export function SnapMeterModal({ userId, open, previousReading, onClose, onSaved
         <button
           type="submit"
           className="btn btn-primary btn-full"
-          disabled={saving || analyzing || (analysis !== null && !analysis.screen.isKwhScreen && !readingInput)}
+          disabled={
+            saving ||
+            analyzing ||
+            (analysis !== null && !analysis.cloudOcrUnavailable && !analysis.screen.isKwhScreen && !readingInput)
+          }
         >
           {saving ? 'Saving & Recalculating...' : 'Confirm & Update Forecast'}
         </button>

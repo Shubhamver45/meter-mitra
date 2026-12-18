@@ -1,10 +1,17 @@
 {
   "name": "Meter Mitra",
   "short_name": "Meter Mitra",
-  "description": "Catch MSEDCL electricity tariff slab crossings before your bill arrives.",
+  "description": "Catch winter geyser & MSEDCL tariff slab crossings before your electricity bill arrives.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#f8fafc",
+  "background_color": "#f3f6f4",
   "theme_color": "#0f766e",
-  "icons": []
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
 }

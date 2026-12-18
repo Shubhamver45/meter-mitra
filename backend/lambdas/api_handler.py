@@ -7,7 +7,6 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict
 
-# Ensure core/ and lambdas/ are importable when packaged in Lambda bundle.
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -36,6 +35,7 @@ def handler(event: Dict[str, Any], _context: Any) -> Dict[str, Any]:
     if raw_path.startswith("/api/"):
         raw_path = raw_path[4:]
     query = event.get("queryStringParameters") or {}
+    headers = event.get("headers") or {}
 
     body_obj: Dict[str, Any] = {}
     if event.get("body"):
@@ -49,7 +49,13 @@ def handler(event: Dict[str, Any], _context: Any) -> Dict[str, Any]:
             }
 
     try:
-        status, payload = handle_request(method, raw_path, query=query, body=body_obj)
+        status, payload = handle_request(
+            method,
+            raw_path,
+            query=query,
+            body=body_obj,
+            headers=headers,
+        )
     except Exception:
         error_code = f"MM-{uuid.uuid4().hex[:6].upper()}"
         logger.exception("Unhandled error [%s] processing %s %s", error_code, method, raw_path)

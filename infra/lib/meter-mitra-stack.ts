@@ -66,6 +66,7 @@ export class MeterMitraStack extends cdk.Stack {
       TARIFFS_TABLE: tariffsTable.tableName,
       PHOTOS_BUCKET: photosBucket.bucketName,
       ALERTS_TOPIC_ARN: alertsTopic.topicArn,
+      AUTH_SECRET: `${this.stackName}-${this.account}-${this.region}`,
       BEDROCK_MODEL_ID: 'apac.anthropic.claude-3-5-sonnet-20241022-v2:0',
     };
 
