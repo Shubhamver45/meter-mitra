@@ -6,6 +6,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from core.ocr_parser import (
     RETAKE_KWH_MESSAGE,
+    UNCONFIRMED_UNIT_MESSAGE,
     classify_meter_screen,
     extract_candidate_reading,
     is_date_or_time_token,
@@ -15,11 +16,18 @@ from core.ocr_parser import (
 
 
 class OcrParserTests(unittest.TestCase):
-    def test_detects_non_kwh_screen(self):
-        for label in ("MD 2.45 kW", "4470.5 kVAh", "PF 0.98", "4.2 kW", "4470.5"):
+    def test_detects_non_kwh_units_and_allows_missing_label_as_unconfirmed(self):
+        for label in ("MD 2.45 kW", "4470.5 kVAh", "PF 0.98", "4.2 kW", "230 V", "4.2 A", "50 Hz"):
             screen = classify_meter_screen([label])
             self.assertFalse(screen["isKwhScreen"], msg=f"Expected rejection for {label}")
+            self.assertTrue(screen["explicitNonKwh"], msg=f"Expected explicitNonKwh for {label}")
             self.assertEqual(screen["message"], RETAKE_KWH_MESSAGE)
+
+        missing = classify_meter_screen(["4470.5"])
+        self.assertTrue(missing["isKwhScreen"])
+        self.assertFalse(missing["explicitNonKwh"])
+        self.assertTrue(missing["unitUnconfirmed"])
+        self.assertEqual(missing["message"], UNCONFIRMED_UNIT_MESSAGE)
 
     def test_extracts_kwh_reading(self):
         res = extract_candidate_reading(
@@ -30,16 +38,18 @@ class OcrParserTests(unittest.TestCase):
             previous_reading=4500.0,
         )
         self.assertEqual(res["readingKwh"], 4518.0)
+        self.assertFalse(res["unitUnconfirmed"])
         self.assertFalse(res["needsFallback"])
 
-    def test_rejects_missing_or_far_kwh_label(self):
+    def test_missing_or_far_kwh_label_sets_unit_unconfirmed_and_triggers_fallback(self):
         missing = extract_candidate_reading(
             [{"text": "4470.5", "confidence": 99.0}],
             previous_reading=4469.0,
         )
-        self.assertIsNone(missing["readingKwh"])
-        self.assertFalse(missing["screen"]["isKwhScreen"])
-        self.assertEqual(missing["screen"]["message"], RETAKE_KWH_MESSAGE)
+        self.assertEqual(missing["readingKwh"], 4470.5)
+        self.assertTrue(missing["unitUnconfirmed"])
+        self.assertTrue(missing["needsFallback"])
+        self.assertTrue(missing["screen"]["isKwhScreen"])
 
         far = extract_candidate_reading(
             [
@@ -48,8 +58,9 @@ class OcrParserTests(unittest.TestCase):
             ],
             previous_reading=4469.0,
         )
-        self.assertIsNone(far["readingKwh"])
-        self.assertFalse(far["screen"]["isKwhScreen"])
+        self.assertEqual(far["readingKwh"], 4470.5)
+        self.assertTrue(far["unitUnconfirmed"])
+        self.assertTrue(far["needsFallback"])
 
     def test_rejects_time_15_12_against_4469(self):
         self.assertTrue(is_date_or_time_token("15.12"))
@@ -83,6 +94,7 @@ class OcrParserTests(unittest.TestCase):
             previous_reading=4469.0,
         )
         self.assertEqual(res["readingKwh"], 4470.5)
+        self.assertFalse(res["unitUnconfirmed"])
         self.assertTrue(res["screen"]["isKwhScreen"])
         self.assertFalse(res["needsFallback"])
 

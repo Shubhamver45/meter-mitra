@@ -9,6 +9,7 @@ from typing import Any, Dict, Optional
 
 from core.ocr_parser import (
     RETAKE_KWH_MESSAGE,
+    UNCONFIRMED_UNIT_MESSAGE,
     extract_candidate_reading,
     lower_reading_message,
     validate_ocr_screen_reading,
@@ -21,13 +22,25 @@ LOCAL_OCR_UNAVAILABLE_MESSAGE = (
     "Cloud OCR requires AWS S3 & Rekognition. Enter the kWh digits shown on your meter below."
 )
 
+NON_KWH_BEDROCK_UNITS = {"kvah", "kw", "md", "pf", "v", "a", "hz", "date_time"}
+NON_KWH_BEDROCK_SCREENS = {
+    "kvah",
+    "instantaneous_kw",
+    "md",
+    "pf",
+    "voltage",
+    "current",
+    "frequency",
+    "date_time",
+}
+
 BEDROCK_PROMPT = """You are reading an Indian digital electricity meter (MSEDCL / Mahavitaran).
-Digital meters cycle through multiple screens (Cumulative kWh, kVAh, Instantaneous kW, MD, Date, Time, Voltage, PF).
+Digital meters cycle through multiple screens (Cumulative kWh, kVAh, kW, MD, PF, V, A, Hz, Date, Time).
 
 Examine the photo carefully and return ONLY valid JSON with these exact keys:
 {
-  "screen_type": "cumulative_kwh" | "kvah" | "instantaneous_kw" | "md" | "date_time" | "other" | "unreadable",
-  "kwh_label_visible": <boolean>,
+  "screen_type": "cumulative_kwh" | "kvah" | "instantaneous_kw" | "md" | "pf" | "voltage" | "current" | "frequency" | "date_time" | "other" | "unreadable",
+  "unit_label": "kwh" | "kvah" | "kw" | "md" | "pf" | "v" | "a" | "hz" | "date_time" | "none",
   "reading_kwh": <number or null>,
   "has_decimal": <boolean>,
   "confidence": <number 0-100>,
@@ -35,8 +48,9 @@ Examine the photo carefully and return ONLY valid JSON with these exact keys:
 }
 
 Rules:
-- Set kwh_label_visible to true ONLY if the unit label 'kWh' is visibly shown near the digits on the LCD. If the label is kVAh, kW, MD, PF, or missing, set kwh_label_visible to false.
-- Only set reading_kwh if kwh_label_visible is true and screen_type is cumulative_kwh.
+- Report what unit label is shown next to the main digits in unit_label.
+- If a DIFFERENT unit label (kVAh, kW, MD, PF, V, A, Hz) or date/time is shown next to the main digits, set unit_label to that label and set reading_kwh to null.
+- If NO unit label is visible at all next to the main digits (cropped or faint), set unit_label to "none" and still set reading_kwh if the main digits are clearly readable.
 - Watch carefully for 7-segment LCD glare, partial segments, and decimal points (e.g., 04512.3 vs 45123).
 - Do not include leading zeros in the numeric JSON value."""
 
@@ -142,7 +156,7 @@ def analyze_meter_photo(
     s3_key: str,
     previous_reading: Optional[float] = None,
 ) -> Dict[str, Any]:
-    """Verify S3 object, run Rekognition DetectText, and fall back to Bedrock Vision on glare."""
+    """Verify S3 object, run Rekognition DetectText, and invoke Bedrock fallback on glare or ambiguous label."""
     bucket = os.environ.get("PHOTOS_BUCKET")
     region = os.environ.get("AWS_REGION", "ap-south-1")
 
@@ -150,6 +164,7 @@ def analyze_meter_photo(
         return {
             "provider": "manual",
             "bedrockFallbackUsed": False,
+            "unitUnconfirmed": False,
             "readingKwh": None,
             "confidence": 0.0,
             "cloudOcrUnavailable": True,
@@ -167,6 +182,7 @@ def analyze_meter_photo(
         return {
             "provider": "rekognition",
             "bedrockFallbackUsed": False,
+            "unitUnconfirmed": False,
             "readingKwh": None,
             "confidence": 0.0,
             "uploadFailed": True,
@@ -187,6 +203,7 @@ def analyze_meter_photo(
         return {
             "provider": "rekognition",
             "bedrockFallbackUsed": False,
+            "unitUnconfirmed": False,
             "readingKwh": None,
             "confidence": 0.0,
             "uploadFailed": True,
@@ -202,37 +219,27 @@ def analyze_meter_photo(
 
     parsed = extract_candidate_reading(detections, previous_reading)
 
-    if parsed.get("lowerThanPrevious"):
+    if parsed["screen"].get("explicitNonKwh") or parsed.get("rejectedOutOfRange"):
         return {
             "provider": "rekognition",
             "bedrockFallbackUsed": False,
-            "readingKwh": parsed["readingKwh"],
+            "unitUnconfirmed": False,
+            "readingKwh": None,
             "confidence": parsed["confidence"],
-            "screen": parsed["screen"],
-            "lowerThanPrevious": True,
-            "error": parsed.get("errorMessage") or lower_reading_message(previous_reading or 0.0),
+            "screen": {
+                **parsed["screen"],
+                "isKwhScreen": False,
+                "message": RETAKE_KWH_MESSAGE,
+            },
             "rawLines": parsed["rawLines"],
-            "notes": parsed.get("errorMessage"),
+            "notes": RETAKE_KWH_MESSAGE,
         }
 
-    if not parsed["needsFallback"]:
-        if not parsed["screen"]["isKwhScreen"] or parsed["readingKwh"] is None:
-            return {
-                "provider": "rekognition",
-                "bedrockFallbackUsed": False,
-                "readingKwh": None,
-                "confidence": parsed["confidence"],
-                "screen": {
-                    **parsed["screen"],
-                    "isKwhScreen": False,
-                    "message": RETAKE_KWH_MESSAGE,
-                },
-                "rawLines": parsed["rawLines"],
-                "notes": RETAKE_KWH_MESSAGE,
-            }
+    if not parsed["needsFallback"] and not parsed.get("lowerThanPrevious"):
         return {
             "provider": "rekognition",
             "bedrockFallbackUsed": False,
+            "unitUnconfirmed": bool(parsed.get("unitUnconfirmed", False)),
             "readingKwh": parsed["readingKwh"],
             "confidence": parsed["confidence"],
             "screen": parsed["screen"],
@@ -240,23 +247,91 @@ def analyze_meter_photo(
             "notes": "Read via Amazon Rekognition DetectText.",
         }
 
-    import boto3  # type: ignore
+    # Invoke Bedrock Vision fallback for low confidence, glare, or ambiguous/missing unit label.
+    try:
+        import boto3  # type: ignore
 
-    s3 = boto3.client("s3", region_name=region)
-    obj = s3.get_object(Bucket=bucket, Key=s3_key)
-    img_bytes = obj["Body"].read()
-    img_fmt = _detect_image_format(s3_key, img_bytes)
-
-    bedrock_data = _call_bedrock_vision(img_bytes, img_fmt, region)
-    screen_type = bedrock_data.get("screen_type", "unknown")
-    kwh_visible = bool(bedrock_data.get("kwh_label_visible", False))
-    is_kwh = screen_type == "cumulative_kwh" and kwh_visible
-    reading_val = bedrock_data.get("reading_kwh")
-
-    if not is_kwh or reading_val is None:
+        s3 = boto3.client("s3", region_name=region)
+        obj = s3.get_object(Bucket=bucket, Key=s3_key)
+        img_bytes = obj["Body"].read()
+        img_fmt = _detect_image_format(s3_key, img_bytes)
+        bedrock_data = _call_bedrock_vision(img_bytes, img_fmt, region)
+    except Exception as exc:
+        logger.warning("Bedrock fallback failed for s3://%s/%s: %s", bucket, s3_key, exc)
+        # If Rekognition already found a valid in-range candidate without a unit label, return it as unconfirmed.
+        if parsed.get("readingKwh") is not None and not parsed.get("lowerThanPrevious"):
+            return {
+                "provider": "rekognition",
+                "bedrockFallbackUsed": False,
+                "unitUnconfirmed": True,
+                "readingKwh": parsed["readingKwh"],
+                "confidence": parsed["confidence"],
+                "screen": {
+                    **parsed["screen"],
+                    "isKwhScreen": True,
+                    "unitUnconfirmed": True,
+                    "message": UNCONFIRMED_UNIT_MESSAGE,
+                },
+                "rawLines": parsed["rawLines"],
+                "notes": UNCONFIRMED_UNIT_MESSAGE,
+            }
+        if parsed.get("lowerThanPrevious"):
+            return {
+                "provider": "rekognition",
+                "bedrockFallbackUsed": False,
+                "unitUnconfirmed": bool(parsed.get("unitUnconfirmed", False)),
+                "readingKwh": parsed["readingKwh"],
+                "confidence": parsed["confidence"],
+                "screen": parsed["screen"],
+                "lowerThanPrevious": True,
+                "error": parsed.get("errorMessage") or lower_reading_message(previous_reading or 0.0),
+                "rawLines": parsed["rawLines"],
+                "notes": parsed.get("errorMessage"),
+            }
         return {
             "provider": "bedrock_vision",
             "bedrockFallbackUsed": True,
+            "unitUnconfirmed": False,
+            "readingKwh": None,
+            "confidence": 0.0,
+            "screen": {
+                "screenType": "unreadable",
+                "isKwhScreen": False,
+                "message": RETAKE_KWH_MESSAGE,
+            },
+            "rawLines": parsed["rawLines"],
+            "notes": RETAKE_KWH_MESSAGE,
+        }
+
+    screen_type = str(bedrock_data.get("screen_type") or "unknown").lower()
+    raw_unit = bedrock_data.get("unit_label")
+    if raw_unit is None and "kwh_label_visible" in bedrock_data:
+        unit_label = "kwh" if bedrock_data.get("kwh_label_visible") else "none"
+    else:
+        unit_label = str(raw_unit or "none").lower()
+
+    if unit_label in NON_KWH_BEDROCK_UNITS or screen_type in NON_KWH_BEDROCK_SCREENS:
+        return {
+            "provider": "bedrock_vision",
+            "bedrockFallbackUsed": True,
+            "unitUnconfirmed": False,
+            "readingKwh": None,
+            "confidence": float(bedrock_data.get("confidence", 0.0)),
+            "screen": {
+                "screenType": screen_type,
+                "isKwhScreen": False,
+                "message": RETAKE_KWH_MESSAGE,
+            },
+            "rawLines": parsed["rawLines"],
+            "notes": bedrock_data.get("notes", RETAKE_KWH_MESSAGE),
+        }
+
+    reading_val = bedrock_data.get("reading_kwh")
+    if reading_val is None:
+        return {
+            "provider": "bedrock_vision",
+            "bedrockFallbackUsed": True,
+            "unitUnconfirmed": False,
             "readingKwh": None,
             "confidence": float(bedrock_data.get("confidence", 0.0)),
             "screen": {
@@ -269,11 +344,14 @@ def analyze_meter_photo(
         }
 
     numeric_val = float(reading_val)
+    unit_unconfirmed = unit_label != "kwh"
+
     if previous_reading is not None and numeric_val < previous_reading:
         err_msg = lower_reading_message(previous_reading)
         return {
             "provider": "bedrock_vision",
             "bedrockFallbackUsed": True,
+            "unitUnconfirmed": unit_unconfirmed,
             "readingKwh": numeric_val,
             "confidence": float(bedrock_data.get("confidence", 0.0)),
             "screen": {
@@ -292,6 +370,7 @@ def analyze_meter_photo(
         return {
             "provider": "bedrock_vision",
             "bedrockFallbackUsed": True,
+            "unitUnconfirmed": False,
             "readingKwh": None,
             "confidence": float(bedrock_data.get("confidence", 0.0)),
             "screen": {
@@ -306,13 +385,18 @@ def analyze_meter_photo(
     return {
         "provider": "bedrock_vision",
         "bedrockFallbackUsed": True,
+        "unitUnconfirmed": unit_unconfirmed,
         "readingKwh": numeric_val,
         "confidence": float(bedrock_data.get("confidence", 0.0)),
         "screen": {
-            "screenType": screen_type,
+            "screenType": "missing_kwh_label" if unit_unconfirmed else "cumulative_kwh",
             "isKwhScreen": True,
-            "message": "Verified cumulative kWh screen via Bedrock Vision.",
+            "unitUnconfirmed": unit_unconfirmed,
+            "message": UNCONFIRMED_UNIT_MESSAGE if unit_unconfirmed else "Verified cumulative kWh screen via Bedrock Vision.",
         },
         "rawLines": parsed["rawLines"],
-        "notes": bedrock_data.get("notes", "Bedrock Vision fallback used due to glare/angle/screen check."),
+        "notes": bedrock_data.get(
+            "notes",
+            UNCONFIRMED_UNIT_MESSAGE if unit_unconfirmed else "Bedrock Vision fallback verified kWh reading.",
+        ),
     }

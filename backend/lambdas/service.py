@@ -209,6 +209,93 @@ def _publish_sns_alert(subject: str, body: str, email: Optional[str] = None) -> 
     }
 
 
+def _build_read_only_demo_dashboard(store: Any) -> Dict[str, Any]:
+    """Compute a read-only sample Home dashboard under 'demo-home' (6 readings over 12 days)."""
+    now = datetime.now(timezone.utc).replace(hour=9, minute=0, second=0, microsecond=0)
+    start_dt = now - timedelta(days=12)
+    demo_user = {
+        "userId": "demo-home",
+        "accountId": "demo-home",
+        "meterId": "demo-home",
+        "purpose": "home",
+        "householdName": "Sample Home (Pune · Winter)",
+        "baselineReading": 4420.0,
+        "baselineDate": start_dt.strftime("%Y-%m-%d"),
+        "connectionType": "SINGLE_PHASE",
+        "cycleDays": 30,
+        "appliances": ["geyser", "fridge", "iron"],
+        "email": "",
+        "readOnly": True,
+    }
+    sample_snaps = [
+        (2, 4427.5, "rekognition", 96.2),
+        (4, 4435.5, "rekognition", 95.8),
+        (6, 4444.0, "rekognition", 97.0),
+        (8, 4453.0, "bedrock_vision", 93.5),
+        (10, 4462.5, "rekognition", 96.4),
+        (12, 4472.5, "rekognition", 97.1),
+    ]
+    readings = [
+        {
+            "userId": "demo-home",
+            "timestamp": (start_dt + timedelta(days=day_offset)).isoformat().replace("+00:00", "Z"),
+            "readingId": f"demo-{day_offset}",
+            "readingKwh": val,
+            "s3Key": f"demo/day-{day_offset}.jpg",
+            "ocrProvider": prov,
+            "ocrConfidence": conf,
+            "userEdited": False,
+            "sanityOverride": False,
+        }
+        for day_offset, val, prov, conf in sample_snaps
+    ]
+    tariff = store.get_tariff("SINGLE_PHASE")
+    forecast = forecast_cycle(
+        baseline_reading=float(demo_user["baselineReading"]),
+        baseline_date=demo_user["baselineDate"],
+        readings=readings,
+        cycle_days=30,
+    )
+    slab_risk = evaluate_slab_risk(
+        projected_units=forecast["projectedUnits"],
+        units_used_so_far=forecast["unitsUsedSoFar"],
+        days_remaining=forecast["daysRemaining"],
+        tariff=tariff,
+        cycle_days=30,
+        connection_type="SINGLE_PHASE",
+    )
+    cuts = build_what_to_cut(
+        excess_units=slab_risk["excessUnits"] if slab_risk["isCrossingSlab"] else 0.0,
+        days_remaining=forecast["daysRemaining"],
+        selected_appliances=demo_user["appliances"],
+        forecast_ready=forecast["forecastReady"],
+    )
+    alert_preview = compose_alert_messages(
+        household_name=demo_user["householdName"],
+        forecast=forecast,
+        slab_risk=slab_risk,
+        cuts=cuts,
+    )
+    return {
+        "setupComplete": True,
+        "readOnly": True,
+        "account": {
+            "accountId": "demo-home",
+            "identifier": "demo-home",
+            "displayName": "Sample Account (Read-Only)",
+        },
+        "meters": [_meter_summary(demo_user)],
+        "user": demo_user,
+        "readings": readings,
+        "tariff": tariff,
+        "forecast": forecast,
+        "slabRisk": slab_risk,
+        "whatToCut": cuts,
+        "alertPreview": alert_preview,
+        "applianceCatalog": get_appliance_catalog("home"),
+    }
+
+
 def _resolve_context(
     store: Any,
     query: Dict[str, str],
@@ -262,6 +349,9 @@ def handle_request(
             "tariff": store.get_tariff(conn_type),
             "defaults": DEFAULT_TARIFF_SCHEDULES,
         }
+
+    if method == "GET" and clean_path == "/demo":
+        return 200, _build_read_only_demo_dashboard(store)
 
     # --- Authentication endpoints for 100+ users ---
     if method == "POST" and clean_path == "/auth/register":
@@ -320,6 +410,13 @@ def handle_request(
     err_status, err_body, account, user_id = _resolve_context(store, query, body, headers)
     if err_status is not None and err_body is not None:
         return err_status, err_body
+
+    if method == "POST" and (
+        user_id == "demo-home"
+        or body.get("meterId") == "demo-home"
+        or (account and account.get("accountId") == "demo-home")
+    ):
+        return 403, {"error": "Demo account is read-only. Create an account to track your own meter."}
 
     if method == "GET" and clean_path == "/auth/me":
         if not account:
@@ -607,6 +704,11 @@ def handle_request(
         if sanity["needsOverride"] and not body.get("overrideConfirmed"):
             return 400, {"error": sanity["warnings"][0], "sanity": sanity}
 
+        if body.get("unitUnconfirmed") and not body.get("unitUnconfirmedConfirmed"):
+            return 400, {
+                "error": "We couldn't see the unit label. Check that your meter shows kWh, then confirm"
+            }
+
         entry = {
             "userId": user_id,
             "timestamp": timestamp,
@@ -617,6 +719,7 @@ def handle_request(
             "ocrConfidence": float(body.get("ocrConfidence") or 100.0),
             "userEdited": bool(body.get("userEdited", False)),
             "sanityOverride": bool(body.get("overrideConfirmed", False)),
+            "unitUnconfirmedConfirmed": bool(body.get("unitUnconfirmedConfirmed", False)),
         }
         store.add_reading(entry)
         meters = _list_account_meters(store, account["accountId"]) if account else []

@@ -9,7 +9,9 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from core.ocr_parser import RETAKE_KWH_MESSAGE
+from core.auth import verify_pin
+from core.ocr_parser import RETAKE_KWH_MESSAGE, UNCONFIRMED_UNIT_MESSAGE
+from core.storage import get_store
 from lambdas.api_handler import handler as api_lambda_handler
 from lambdas.daily_scheduler import run_daily_check
 from lambdas.service import handle_request
@@ -25,24 +27,47 @@ class ServiceFlowTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_demo_endpoint_removed_and_auth_required(self):
+    def test_read_only_demo_has_six_readings_over_12_days_and_auth_required(self):
         status, err = handle_request("GET", "/dashboard")
         self.assertEqual(status, 401)
         self.assertIn("sign in", err["error"].lower())
 
+        st, demo = handle_request("GET", "/demo")
+        self.assertEqual(st, 200)
+        self.assertTrue(demo["readOnly"])
+        self.assertEqual(demo["user"]["userId"], "demo-home")
+        self.assertEqual(demo["user"]["purpose"], "home")
+        self.assertEqual(len(demo["readings"]), 6)
+        self.assertGreater(demo["forecast"]["projectedUnits"], 100.0)
+        self.assertTrue(demo["slabRisk"]["isCrossingSlab"])
+        self.assertTrue(demo["whatToCut"]["needsCut"])
+        self.assertGreater(len(demo["whatToCut"]["recommendations"]), 0)
+
+        # Demo cannot be mutated
+        for path, body in (
+            ("/readings", {"userId": "demo-home", "readingKwh": 4480.0}),
+            ("/appliances", {"userId": "demo-home", "appliances": ["ac"]}),
+            ("/reset", {"userId": "demo-home"}),
+        ):
+            st_mut, _ = handle_request("POST", path, body=body)
+            self.assertEqual(st_mut, 403)
+
+    def test_pins_are_salted_hashed_never_plaintext(self):
         st, reg = handle_request(
             "POST",
             "/auth/register",
-            body={"identifier": "check@example.com", "pin": "1234", "displayName": "Check"},
+            body={"identifier": "9876543210", "pin": "4321", "displayName": "Pin Check"},
         )
         self.assertEqual(st, 200)
-        status, _ = handle_request(
-            "POST",
-            "/demo/seed",
-            headers={"Authorization": f"Bearer {reg['token']}"},
-            body={},
-        )
-        self.assertEqual(status, 404)
+        acct = get_store().get_account("9876543210")
+        self.assertIsNotNone(acct)
+        self.assertNotIn("pin", acct)
+        self.assertNotIn("4321", acct["pinHash"])
+        self.assertNotIn("4321", acct["salt"])
+        self.assertEqual(len(acct["salt"]), 32)
+        self.assertEqual(len(acct["pinHash"]), 64)
+        self.assertTrue(verify_pin("4321", acct["salt"], acct["pinHash"]))
+        self.assertFalse(verify_pin("9999", acct["salt"], acct["pinHash"]))
 
     def test_multi_user_and_home_plus_office_meters_isolated(self):
         # Register User A (Shubham) and User B (Priya)
@@ -280,11 +305,13 @@ class ServiceFlowTests(unittest.TestCase):
             for bad_detections in (
                 [{"text": "15.12", "confidence": 99.4}],
                 [{"text": "12 12 26", "confidence": 99.2}],
-                [{"text": "4470.5", "confidence": 99.0}],
                 [{"text": "kVAh", "confidence": 98.0}, {"text": "4470.5", "confidence": 98.0}],
                 [{"text": "kW", "confidence": 98.0}, {"text": "4470.5", "confidence": 98.0}],
                 [{"text": "MD", "confidence": 98.0}, {"text": "4470.5", "confidence": 98.0}],
                 [{"text": "PF", "confidence": 98.0}, {"text": "4470.5", "confidence": 98.0}],
+                [{"text": "230 V", "confidence": 98.0}, {"text": "4470.5", "confidence": 98.0}],
+                [{"text": "4.2 A", "confidence": 98.0}, {"text": "4470.5", "confidence": 98.0}],
+                [{"text": "50 Hz", "confidence": 98.0}, {"text": "4470.5", "confidence": 98.0}],
             ):
                 with patch("lambdas.ocr_service._wait_for_s3_object", return_value=True), patch(
                     "lambdas.ocr_service._call_rekognition", return_value=bad_detections
@@ -300,11 +327,106 @@ class ServiceFlowTests(unittest.TestCase):
                     self.assertEqual(resp["statusCode"], 400, msg=f"Expected 400 for {bad_detections}")
                     self.assertEqual(json.loads(resp["body"])["error"], RETAKE_KWH_MESSAGE)
 
+            # Ambiguous / missing unit label invokes Bedrock fallback; if Bedrock also sees no label, accept as unitUnconfirmed=True
+            from types import SimpleNamespace
+
+            class FakeBody:
+                def read(self):
+                    return b"fake-jpeg"
+
+            class FakeS3:
+                def get_object(self, Bucket, Key):  # noqa: N803
+                    return {"Body": FakeBody()}
+
+            fake_boto3 = SimpleNamespace(client=lambda *_args, **_kwargs: FakeS3())
+            with patch.dict(sys.modules, {"boto3": fake_boto3}), patch(
+                "lambdas.ocr_service._wait_for_s3_object", return_value=True
+            ), patch(
+                "lambdas.ocr_service._call_rekognition",
+                return_value=[{"text": "4470.5", "confidence": 99.0}],
+            ), patch(
+                "lambdas.ocr_service._call_bedrock_vision",
+                return_value={
+                    "screen_type": "other",
+                    "unit_label": "none",
+                    "reading_kwh": 4470.5,
+                    "confidence": 92.0,
+                    "notes": "No unit label visible.",
+                },
+            ):
+                resp = api_lambda_handler(
+                    {
+                        "requestContext": {"http": {"method": "POST"}},
+                        "rawPath": "/api/analyze-meter",
+                        "body": json.dumps({"userId": "u4469", "s3Key": "meters/u4469/nolabel.jpg"}),
+                    },
+                    None,
+                )
+                self.assertEqual(resp["statusCode"], 200)
+                parsed = json.loads(resp["body"])
+                self.assertEqual(parsed["readingKwh"], 4470.5)
+                self.assertTrue(parsed["unitUnconfirmed"])
+                self.assertEqual(parsed["screen"]["message"], UNCONFIRMED_UNIT_MESSAGE)
+
+            # Saving an unconfirmed-unit reading requires unitUnconfirmedConfirmed=True
+            st_unconf, err_unconf = handle_request(
+                "POST",
+                "/readings",
+                body={
+                    "userId": "u4469",
+                    "readingKwh": 4470.5,
+                    "unitUnconfirmed": True,
+                    "unitUnconfirmedConfirmed": False,
+                },
+            )
+            self.assertEqual(st_unconf, 400)
+            self.assertEqual(err_unconf["error"], UNCONFIRMED_UNIT_MESSAGE)
+
+            st_conf, ok_conf = handle_request(
+                "POST",
+                "/readings",
+                body={
+                    "userId": "u4469",
+                    "readingKwh": 4470.5,
+                    "unitUnconfirmed": True,
+                    "unitUnconfirmedConfirmed": True,
+                },
+            )
+            self.assertEqual(st_conf, 200)
+            self.assertEqual(ok_conf["readings"][-1]["readingKwh"], 4470.5)
+
+            # If Bedrock sees a different unit label (e.g. kvah), reject with 400
+            with patch.dict(sys.modules, {"boto3": fake_boto3}), patch(
+                "lambdas.ocr_service._wait_for_s3_object", return_value=True
+            ), patch(
+                "lambdas.ocr_service._call_rekognition",
+                return_value=[{"text": "4470.5", "confidence": 85.0}],
+            ), patch(
+                "lambdas.ocr_service._call_bedrock_vision",
+                return_value={
+                    "screen_type": "kvah",
+                    "unit_label": "kvah",
+                    "reading_kwh": None,
+                    "confidence": 95.0,
+                    "notes": "kVAh shown.",
+                },
+            ):
+                resp = api_lambda_handler(
+                    {
+                        "requestContext": {"http": {"method": "POST"}},
+                        "rawPath": "/api/analyze-meter",
+                        "body": json.dumps({"userId": "u4469", "s3Key": "meters/u4469/kvah.jpg"}),
+                    },
+                    None,
+                )
+                self.assertEqual(resp["statusCode"], 400)
+                self.assertEqual(json.loads(resp["body"])["error"], RETAKE_KWH_MESSAGE)
+
             with patch("lambdas.ocr_service._wait_for_s3_object", return_value=True), patch(
                 "lambdas.ocr_service._call_rekognition",
                 return_value=[
                     {"text": "CUM kWh", "confidence": 96.8},
-                    {"text": "4470.5", "confidence": 97.9},
+                    {"text": "4471.5", "confidence": 97.9},
                 ],
             ):
                 resp = api_lambda_handler(
@@ -316,7 +438,9 @@ class ServiceFlowTests(unittest.TestCase):
                     None,
                 )
                 self.assertEqual(resp["statusCode"], 200)
-                self.assertEqual(json.loads(resp["body"])["readingKwh"], 4470.5)
+                parsed = json.loads(resp["body"])
+                self.assertEqual(parsed["readingKwh"], 4471.5)
+                self.assertFalse(parsed["unitUnconfirmed"])
         finally:
             os.environ.pop("PHOTOS_BUCKET", None)
 

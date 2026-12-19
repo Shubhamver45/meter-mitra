@@ -5,9 +5,10 @@ import type { DashboardResponse } from '../types';
 interface Props {
   userId: string;
   data: DashboardResponse;
+  readOnly?: boolean;
 }
 
-export function AlertPreview({ userId, data }: Props) {
+export function AlertPreview({ userId, data, readOnly }: Props) {
   const [email, setEmail] = useState(data.user?.email || '');
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
@@ -50,22 +51,24 @@ export function AlertPreview({ userId, data }: Props) {
         </p>
       </div>
 
-      <form onSubmit={handleSendTest} style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-        <label htmlFor="sns-email" className="visually-hidden">
-          Notification email
-        </label>
-        <input
-          id="sns-email"
-          type="email"
-          placeholder="Email for SNS alert"
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
-          style={{ flex: '1 1 200px' }}
-        />
-        <button type="submit" className="btn btn-secondary" disabled={sending}>
-          {sending ? 'Sending...' : 'Test Daily Alert'}
-        </button>
-      </form>
+      {!readOnly && (
+        <form onSubmit={handleSendTest} style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+          <label htmlFor="sns-email" className="visually-hidden">
+            Notification email
+          </label>
+          <input
+            id="sns-email"
+            type="email"
+            placeholder="Email for SNS alert"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            style={{ flex: '1 1 200px' }}
+          />
+          <button type="submit" className="btn btn-secondary" disabled={sending}>
+            {sending ? 'Sending...' : 'Test Daily Alert'}
+          </button>
+        </form>
+      )}
 
       {statusMsg && (
         <p className="hint" role="status" aria-live="polite" style={{ marginTop: '0.5rem' }}>

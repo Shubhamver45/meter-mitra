@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   AuthError,
   fetchDashboard,
+  fetchDemoDashboard,
   getStoredMeterId,
   getStoredToken,
   setStoredMeterId,
@@ -21,6 +22,8 @@ export default function App() {
   const [meters, setMeters] = useState<MeterSummary[]>([]);
   const [activeMeterId, setActiveMeterId] = useState<string | null>(() => getStoredMeterId());
   const [dashboard, setDashboard] = useState<DashboardResponse | null>(null);
+  const [demoDashboard, setDemoDashboard] = useState<DashboardResponse | null>(null);
+  const [demoLoading, setDemoLoading] = useState(false);
   const [loading, setLoading] = useState<boolean>(Boolean(getStoredToken()));
   const [setupMode, setSetupMode] = useState<'none' | 'add' | 'edit'>('none');
   const [snapOpen, setSnapOpen] = useState(false);
@@ -54,6 +57,24 @@ export default function App() {
       .finally(() => setLoading(false));
   }, [token, activeMeterId]);
 
+  async function handleTryDemo() {
+    setDemoLoading(true);
+    setError(null);
+    try {
+      const res = await fetchDemoDashboard();
+      setDemoDashboard(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load demo sample.');
+    } finally {
+      setDemoLoading(false);
+    }
+  }
+
+  function handleExitDemo() {
+    setDemoDashboard(null);
+    setError(null);
+  }
+
   function handleSignOut() {
     setStoredToken(null);
     setToken(null);
@@ -61,6 +82,7 @@ export default function App() {
     setMeters([]);
     setActiveMeterId(null);
     setDashboard(null);
+    setDemoDashboard(null);
     setSetupMode('none');
     setError(null);
   }
@@ -75,8 +97,10 @@ export default function App() {
     setSetupMode('none');
   }
 
-  const latestReading = dashboard?.forecast?.latestReading;
-  const currentMeterId = dashboard?.user?.meterId || activeMeterId;
+  const isDemoMode = !token && demoDashboard !== null;
+  const activeDashboard = isDemoMode ? demoDashboard : dashboard;
+  const latestReading = activeDashboard?.forecast?.latestReading;
+  const currentMeterId = activeDashboard?.user?.meterId || activeMeterId;
   const showSetup =
     token && !loading && (setupMode !== 'none' || !dashboard?.setupComplete);
 
@@ -90,11 +114,21 @@ export default function App() {
           <div>
             <h1 className="brand-title">Meter Mitra</h1>
             <p className="brand-sub">
-              {account ? `Signed in as ${account.displayName}` : 'Catch MSEDCL slabs before the bill'}
+              {isDemoMode
+                ? 'Read-only sample account (demo-home)'
+                : account
+                  ? `Signed in as ${account.displayName}`
+                  : 'Catch MSEDCL slabs before the bill'}
             </p>
           </div>
         </div>
-        {token && (
+        {isDemoMode ? (
+          <div className="topbar-actions">
+            <button type="button" className="btn btn-primary btn-sm" onClick={handleExitDemo}>
+              Sign In / Create Account
+            </button>
+          </div>
+        ) : token ? (
           <div className="topbar-actions">
             {dashboard?.setupComplete && setupMode === 'none' && (
               <button
@@ -109,7 +143,7 @@ export default function App() {
               Sign Out
             </button>
           </div>
-        )}
+        ) : null}
       </header>
 
       {token && meters.length > 0 && (
@@ -141,15 +175,24 @@ export default function App() {
       )}
 
       <main>
+        {isDemoMode && (
+          <div className="banner banner-warn" style={{ marginTop: 0 }}>
+            Viewing read-only sample account (<strong>demo-home</strong>). Sign in or create an account to save your own meters.
+          </div>
+        )}
+
         {error && (
           <div className="banner banner-danger" role="alert">
             {error}
           </div>
         )}
 
-        {!token ? (
+        {!token && !isDemoMode ? (
           <AuthScreen
+            demoLoading={demoLoading}
+            onTryDemo={handleTryDemo}
             onAuthenticated={({ account: acct, meters: acctMeters }) => {
+              setDemoDashboard(null);
               setToken(getStoredToken());
               setAccount(acct);
               setMeters(acctMeters);
@@ -160,6 +203,17 @@ export default function App() {
               setError(null);
             }}
           />
+        ) : isDemoMode && demoDashboard ? (
+          <>
+            <Dashboard data={demoDashboard} />
+            <WhatToCut
+              userId="demo-home"
+              data={demoDashboard}
+              onUpdated={() => {}}
+              readOnly
+            />
+            <AlertPreview userId="demo-home" data={demoDashboard} readOnly />
+          </>
         ) : loading && !dashboard ? (
           <section className="card">
             <p>Loading your meters...</p>
@@ -188,7 +242,7 @@ export default function App() {
         </div>
       )}
 
-      {currentMeterId && (
+      {token && currentMeterId && (
         <SnapMeterModal
           meterId={currentMeterId}
           open={snapOpen}

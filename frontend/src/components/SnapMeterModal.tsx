@@ -20,6 +20,7 @@ export function SnapMeterModal({ meterId, open, previousReading, onClose, onSave
   const [readingInput, setReadingInput] = useState('');
   const [initialOcrReading, setInitialOcrReading] = useState<number | null>(null);
   const [overrideConfirmed, setOverrideConfirmed] = useState(false);
+  const [unitConfirmed, setUnitConfirmed] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -28,6 +29,7 @@ export function SnapMeterModal({ meterId, open, previousReading, onClose, onSave
     if (open && !dialog.open) {
       setError(null);
       setOverrideConfirmed(false);
+      setUnitConfirmed(false);
       dialog.showModal();
     } else if (!open && dialog.open) {
       dialog.close();
@@ -49,6 +51,7 @@ export function SnapMeterModal({ meterId, open, previousReading, onClose, onSave
     setReadingInput('');
     setInitialOcrReading(null);
     setOverrideConfirmed(false);
+    setUnitConfirmed(false);
     try {
       const { s3Key: key, analysis: res } = await uploadAndAnalyzeMeter(meterId, file);
       setS3Key(key);
@@ -84,6 +87,10 @@ export function SnapMeterModal({ meterId, open, previousReading, onClose, onSave
       );
       return;
     }
+    if (analysis?.unitUnconfirmed && !unitConfirmed) {
+      setError("We couldn't see the unit label. Check that your meter shows kWh, then confirm");
+      return;
+    }
 
     setSaving(true);
     setError(null);
@@ -95,9 +102,12 @@ export function SnapMeterModal({ meterId, open, previousReading, onClose, onSave
         ocrConfidence: analysis?.confidence || 100,
         userEdited: initialOcrReading === null || Math.abs(numeric - initialOcrReading) > 0.01,
         overrideConfirmed,
+        unitUnconfirmed: Boolean(analysis?.unitUnconfirmed),
+        unitUnconfirmedConfirmed: unitConfirmed,
       });
       setReadingInput('');
       setAnalysis(null);
+      setUnitConfirmed(false);
       if (previewUrl) {
         URL.revokeObjectURL(previewUrl);
         setPreviewUrl(null);
@@ -111,6 +121,8 @@ export function SnapMeterModal({ meterId, open, previousReading, onClose, onSave
       setSaving(false);
     }
   }
+
+  const needsUnitConfirmation = Boolean(analysis?.unitUnconfirmed);
 
   return (
     <dialog
@@ -164,7 +176,7 @@ export function SnapMeterModal({ meterId, open, previousReading, onClose, onSave
       {analysis && !analyzing && (
         <div
           className={`banner ${
-            analysis.cloudOcrUnavailable
+            analysis.cloudOcrUnavailable || needsUnitConfirmation
               ? 'banner-warn'
               : !analysis.screen.isKwhScreen
                 ? 'banner-danger'
@@ -187,12 +199,18 @@ export function SnapMeterModal({ meterId, open, previousReading, onClose, onSave
               <span>Confidence: {analysis.confidence.toFixed(0)}%</span>
             )}
           </div>
-          <p style={{ margin: '0.35rem 0 0' }}>{analysis.screen.message}</p>
-          {analysis.notes && analysis.notes !== analysis.screen.message && (
-            <p className="hint" style={{ margin: '0.25rem 0 0' }}>
-              {analysis.notes}
-            </p>
-          )}
+          <p style={{ margin: '0.35rem 0 0' }}>
+            {needsUnitConfirmation
+              ? "We couldn't see the unit label. Check that your meter shows kWh, then confirm"
+              : analysis.screen.message}
+          </p>
+          {analysis.notes &&
+            analysis.notes !== analysis.screen.message &&
+            !needsUnitConfirmation && (
+              <p className="hint" style={{ margin: '0.25rem 0 0' }}>
+                {analysis.notes}
+              </p>
+            )}
         </div>
       )}
 
@@ -220,6 +238,17 @@ export function SnapMeterModal({ meterId, open, previousReading, onClose, onSave
           />
         </div>
 
+        {needsUnitConfirmation && (
+          <label className="choice-tile" style={{ marginBottom: '0.9rem' }}>
+            <input
+              type="checkbox"
+              checked={unitConfirmed}
+              onChange={(e) => setUnitConfirmed(e.target.checked)}
+            />
+            <span>I checked my meter and it shows kWh</span>
+          </label>
+        )}
+
         {error && (
           <div className="banner banner-danger" role="alert">
             <p style={{ margin: 0 }}>{error}</p>
@@ -242,6 +271,7 @@ export function SnapMeterModal({ meterId, open, previousReading, onClose, onSave
           disabled={
             saving ||
             analyzing ||
+            (needsUnitConfirmation && !unitConfirmed) ||
             (analysis !== null && !analysis.cloudOcrUnavailable && !analysis.screen.isKwhScreen && !readingInput)
           }
         >

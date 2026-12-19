@@ -4,9 +4,11 @@ import type { AccountInfo, MeterSummary } from '../types';
 
 interface Props {
   onAuthenticated: (result: { account: AccountInfo; meters: MeterSummary[] }) => void;
+  onTryDemo: () => void;
+  demoLoading?: boolean;
 }
 
-export function AuthScreen({ onAuthenticated }: Props) {
+export function AuthScreen({ onAuthenticated, onTryDemo, demoLoading }: Props) {
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [identifier, setIdentifier] = useState('');
   const [pin, setPin] = useState('');
@@ -155,7 +157,7 @@ export function AuthScreen({ onAuthenticated }: Props) {
           </div>
         )}
 
-        <button type="submit" className="btn btn-primary btn-full" disabled={submitting}>
+        <button type="submit" className="btn btn-primary btn-full" disabled={submitting || demoLoading}>
           {submitting
             ? 'Please wait...'
             : mode === 'register'
@@ -163,6 +165,17 @@ export function AuthScreen({ onAuthenticated }: Props) {
               : 'Sign In'}
         </button>
       </form>
+
+      <div style={{ marginTop: '0.85rem', paddingTop: '0.85rem', borderTop: '1px solid var(--border)' }}>
+        <button
+          type="button"
+          className="btn btn-secondary btn-full"
+          disabled={submitting || demoLoading}
+          onClick={onTryDemo}
+        >
+          {demoLoading ? 'Loading sample...' : 'Try demo'}
+        </button>
+      </div>
     </section>
   );
 }

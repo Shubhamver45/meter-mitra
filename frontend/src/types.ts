@@ -126,6 +126,7 @@ export interface UserProfile {
 
 export interface DashboardResponse {
   setupComplete: boolean;
+  readOnly?: boolean;
   account?: AccountInfo | null;
   meters: MeterSummary[];
   user?: UserProfile;
@@ -148,6 +149,7 @@ export interface DashboardResponse {
 export interface AnalyzeMeterResponse {
   provider: 'rekognition' | 'bedrock_vision' | 'manual';
   bedrockFallbackUsed: boolean;
+  unitUnconfirmed?: boolean;
   cloudOcrUnavailable?: boolean;
   uploadFailed?: boolean;
   readingKwh: number | null;

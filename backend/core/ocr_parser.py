@@ -6,18 +6,23 @@ from typing import Any, Dict, List, Optional
 
 
 RETAKE_KWH_MESSAGE = "Wait until the display shows kWh (not kVAh) and retake."
+UNCONFIRMED_UNIT_MESSAGE = (
+    "We couldn't see the unit label. Check that your meter shows kWh, then confirm"
+)
 
 NON_KWH_MARKERS = [
-    (re.compile(r"\bKVAH\b", re.IGNORECASE), "kvah"),
+    (re.compile(r"\bKVAH\b|\bKVARH?\b", re.IGNORECASE), "kvah"),
     (re.compile(r"\bMD\b|\bMAX\s*DEMAND\b", re.IGNORECASE), "md"),
     (re.compile(r"\bPF\b|\bPOWER\s*FACTOR\b", re.IGNORECASE), "pf"),
+    (re.compile(r"\bKW\b(?!H)", re.IGNORECASE), "instantaneous_kw"),
+    (re.compile(r"(?:\b|\d+\s*)HZ\b", re.IGNORECASE), "frequency_hz"),
+    (re.compile(r"\bVOLTS?\b|(?:\b|\d+\s*)V\b", re.IGNORECASE), "voltage_v"),
+    (re.compile(r"\bAMPS?\b|(?:\b|\d+\s*)A\b", re.IGNORECASE), "current_a"),
     (re.compile(r"\bDATE\b|\bTIME\b|\d{2}[:/-]\d{2}[:/-]\d{2,4}", re.IGNORECASE), "date_time"),
     (re.compile(r"\bC-OPEN\b|\bTAMPER\b", re.IGNORECASE), "status"),
 ]
 
 KWH_MARKER = re.compile(r"\bKWH\b", re.IGNORECASE)
-# Standalone kW (instantaneous load) without kWh.
-KW_ONLY_MARKER = re.compile(r"\bKW\b(?!H)", re.IGNORECASE)
 
 TIME_COLON_RE = re.compile(r"^\d{1,2}:\d{2}(?::\d{2})?$")
 TWO_PART_DOT_RE = re.compile(r"^(\d{1,2})\.(\d{2})$")
@@ -104,7 +109,7 @@ def validate_ocr_screen_reading(
 
 
 def classify_meter_screen(lines: List[str]) -> Dict[str, Any]:
-    """Identify whether OCR text came from the kWh screen or another cycling screen."""
+    """Reject explicit different units or date/time; allow missing label as unitUnconfirmed."""
     joined = " ".join(lines)
 
     for pattern, screen_type in NON_KWH_MARKERS:
@@ -113,18 +118,10 @@ def classify_meter_screen(lines: List[str]) -> Dict[str, Any]:
                 "screenType": screen_type,
                 "isKwhScreen": False,
                 "explicitNonKwh": True,
+                "unitUnconfirmed": False,
                 "message": RETAKE_KWH_MESSAGE,
             }
 
-    if KW_ONLY_MARKER.search(joined):
-        return {
-            "screenType": "instantaneous_kw",
-            "isKwhScreen": False,
-            "explicitNonKwh": True,
-            "message": RETAKE_KWH_MESSAGE,
-        }
-
-    # Check if any line looks like a standalone date or time screen (e.g. '15.12', '12 12 26').
     for line in lines:
         stripped = line.strip()
         if (
@@ -138,6 +135,7 @@ def classify_meter_screen(lines: List[str]) -> Dict[str, Any]:
                     "screenType": "date_time",
                     "isKwhScreen": False,
                     "explicitNonKwh": True,
+                    "unitUnconfirmed": False,
                     "message": RETAKE_KWH_MESSAGE,
                 }
 
@@ -146,14 +144,16 @@ def classify_meter_screen(lines: List[str]) -> Dict[str, Any]:
             "screenType": "cumulative_kwh",
             "isKwhScreen": True,
             "explicitNonKwh": False,
+            "unitUnconfirmed": False,
             "message": "Detected kWh screen.",
         }
 
     return {
         "screenType": "missing_kwh_label",
-        "isKwhScreen": False,
+        "isKwhScreen": True,
         "explicitNonKwh": False,
-        "message": RETAKE_KWH_MESSAGE,
+        "unitUnconfirmed": True,
+        "message": UNCONFIRMED_UNIT_MESSAGE,
     }
 
 
@@ -162,7 +162,7 @@ def extract_candidate_reading(
     previous_reading: Optional[float] = None,
     max_delta: float = 50.0,
 ) -> Dict[str, Any]:
-    """Parse candidate numeric meter reading and verify 'kWh' label near the digits."""
+    """Extract numeric meter reading; reject only different units/date-time or out-of-range values."""
     lines = [str(d.get("text", "")).strip() for d in detections if d.get("text")]
     screen = classify_meter_screen(lines)
     kwh_boxes = [
@@ -170,24 +170,35 @@ def extract_candidate_reading(
         for d in detections
         if d.get("text") and KWH_MARKER.search(str(d.get("text", "")))
     ]
+    max_conf = max((float(d.get("confidence", 0.0)) for d in detections), default=0.0)
+
+    # Reject immediately if an explicit non-kWh unit or date/time screen was detected.
+    if screen.get("explicitNonKwh"):
+        return {
+            "readingKwh": None,
+            "confidence": round(max_conf, 1),
+            "screen": screen,
+            "needsFallback": False,
+            "unitUnconfirmed": False,
+            "rejectedOutOfRange": False,
+            "lowerThanPrevious": False,
+            "rawLines": lines,
+        }
 
     candidates: List[Dict[str, Any]] = []
     lower_candidates: List[Dict[str, Any]] = []
     over_range_candidates: List[Dict[str, Any]] = []
-    max_conf = max((float(d.get("confidence", 0.0)) for d in detections), default=0.0)
 
     for det in detections:
         raw = str(det.get("text", "")).strip()
         conf = float(det.get("confidence", 0.0))
         det_box = det.get("box")
 
-        # Reject whole tokens that look like time (HH.MM, HH:MM) or date (DD.MM, DD-MM-YY, DD MM YY).
         if is_date_or_time_token(raw):
             continue
         if ":" in raw or "/" in raw or "-" in raw:
             continue
 
-        # Strip embedded space-separated dates (e.g. "DATE 12 12 26") before collapsing spaces.
         sanitized_raw = EMBEDDED_DATE_SPACE_RE.sub(" ", raw)
         cleaned = sanitized_raw.replace(",", "").replace(" ", "")
         matches = re.findall(r"\d+(?:\.\d+)?", cleaned)
@@ -212,6 +223,8 @@ def extract_candidate_reading(
                 score += 8.0
             if "." in m:
                 score += 4.0
+            if near_kwh:
+                score += 12.0
 
             candidate = {
                 "value": round(val, 2),
@@ -232,52 +245,57 @@ def extract_candidate_reading(
 
             candidates.append(candidate)
 
-    # Strict kWh unit label check: reject if explicit non-kWh or kWh label is missing/not near digits.
-    near_candidates = [c for c in candidates if c["nearKwh"]]
-    near_lower = [c for c in lower_candidates if c["nearKwh"]]
+    if not candidates:
+        if lower_candidates and previous_reading is not None:
+            best_lower = max(lower_candidates, key=lambda c: c["rankScore"])
+            unit_unconfirmed = not best_lower["nearKwh"]
+            return {
+                "readingKwh": best_lower["value"],
+                "rawToken": best_lower["raw"],
+                "confidence": best_lower["ocrConfidence"],
+                "screen": screen,
+                "needsFallback": unit_unconfirmed or best_lower["ocrConfidence"] < 92.0,
+                "unitUnconfirmed": unit_unconfirmed,
+                "rejectedOutOfRange": False,
+                "lowerThanPrevious": True,
+                "errorMessage": lower_reading_message(previous_reading),
+                "rawLines": lines,
+            }
 
-    if screen["isKwhScreen"] and not near_candidates and near_lower and previous_reading is not None:
-        best_lower = max(near_lower, key=lambda c: c["rankScore"])
-        return {
-            "readingKwh": best_lower["value"],
-            "rawToken": best_lower["raw"],
-            "confidence": best_lower["ocrConfidence"],
-            "screen": screen,
-            "needsFallback": best_lower["ocrConfidence"] < 92.0,
-            "rejectedOutOfRange": False,
-            "lowerThanPrevious": True,
-            "errorMessage": lower_reading_message(previous_reading),
-            "rawLines": lines,
-        }
-
-    if not screen["isKwhScreen"] or not near_candidates:
-        # Allow Bedrock fallback only when glare/blur caused low confidence and no explicit non-kWh unit was read.
-        should_fallback = (
-            not screen.get("explicitNonKwh", False)
-            and (max_conf < 92.0 or not detections)
-        )
+        out_of_range = len(over_range_candidates) > 0
         return {
             "readingKwh": None,
             "confidence": round(max_conf, 1),
             "screen": {
                 **screen,
                 "isKwhScreen": False,
+                "unitUnconfirmed": False,
                 "message": RETAKE_KWH_MESSAGE,
             },
-            "needsFallback": should_fallback,
-            "rejectedOutOfRange": len(over_range_candidates) > 0,
+            "needsFallback": not out_of_range,
+            "unitUnconfirmed": False,
+            "rejectedOutOfRange": out_of_range,
             "lowerThanPrevious": False,
             "rawLines": lines,
         }
 
-    best = max(near_candidates, key=lambda c: c["rankScore"])
-    needs_fallback = best["ocrConfidence"] < 92.0
+    near_candidates = [c for c in candidates if c["nearKwh"]]
+    best = max(near_candidates or candidates, key=lambda c: c["rankScore"])
+    unit_unconfirmed = not best["nearKwh"]
+    needs_fallback = unit_unconfirmed or best["ocrConfidence"] < 92.0
+    screen_out = dict(screen)
+    if unit_unconfirmed:
+        screen_out["isKwhScreen"] = True
+        screen_out["unitUnconfirmed"] = True
+        screen_out["message"] = UNCONFIRMED_UNIT_MESSAGE
+
     return {
         "readingKwh": best["value"],
         "rawToken": best["raw"],
         "confidence": best["ocrConfidence"],
-        "screen": screen,
+        "screen": screen_out,
         "needsFallback": needs_fallback,
+        "unitUnconfirmed": unit_unconfirmed,
         "rejectedOutOfRange": False,
         "lowerThanPrevious": False,
         "rawLines": lines,
@@ -306,7 +324,6 @@ def validate_reading_sanity(
             delta = new_reading - previous_reading
             implied_daily = delta / effective_days
             if implied_daily > max_units_per_day:
-                # Explicitly detect classic missing-decimal 10x jump (e.g. 4512.3 read as 45123).
                 hint = ""
                 if new_reading > previous_reading * 5 and abs((new_reading / 10.0) - previous_reading) < max_units_per_day * effective_days:
                     hint = f" Did the meter have a decimal point (like {new_reading / 10.0:.1f})?"

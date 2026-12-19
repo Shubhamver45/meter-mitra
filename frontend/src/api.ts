@@ -114,6 +114,10 @@ export function fetchDashboard(meterId?: string | null): Promise<DashboardRespon
   return requestJson<DashboardResponse>(`/dashboard${query}`);
 }
 
+export function fetchDemoDashboard(): Promise<DashboardResponse> {
+  return requestJson<DashboardResponse>('/demo');
+}
+
 export function submitSetup(payload: {
   meterId?: string;
   purpose: 'home' | 'office';
@@ -231,6 +235,8 @@ export function confirmMeterReading(
     ocrConfidence: number;
     userEdited: boolean;
     overrideConfirmed?: boolean;
+    unitUnconfirmed?: boolean;
+    unitUnconfirmedConfirmed?: boolean;
   },
 ): Promise<DashboardResponse> {
   return requestJson<DashboardResponse>('/readings', {

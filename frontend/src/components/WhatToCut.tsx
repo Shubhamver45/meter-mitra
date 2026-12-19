@@ -6,13 +6,15 @@ interface Props {
   userId: string;
   data: DashboardResponse;
   onUpdated: (dashboard: DashboardResponse) => void;
+  readOnly?: boolean;
 }
 
-export function WhatToCut({ userId, data, onUpdated }: Props) {
+export function WhatToCut({ userId, data, onUpdated, readOnly }: Props) {
   const [savingId, setSavingId] = useState<string | null>(null);
   const selected = data.user?.appliances || [];
   const cuts = data.whatToCut;
   const catalog = data.applianceCatalog || [];
+  const isOffice = data.user?.purpose === 'office';
 
   async function toggleAppliance(id: string) {
     const next = selected.includes(id)
@@ -31,19 +33,21 @@ export function WhatToCut({ userId, data, onUpdated }: Props) {
     <section className="card" aria-labelledby="what-to-cut-title">
       <h3 id="what-to-cut-title">What to Cut (Plain Language)</h3>
       <p className="hint" style={{ marginTop: 0 }}>
-        Tick the heavy appliances in your home. We convert excess projected units into daily habits.
+        {readOnly
+          ? 'Sample appliances for this meter. Excess projected units convert into daily habits.'
+          : `Tick the heavy appliances in your ${isOffice ? 'office' : 'home'}. We convert excess projected units into daily habits.`}
       </p>
 
       <fieldset>
-        <legend>Your Home Appliances</legend>
+        <legend>{isOffice ? 'Your Office Appliances' : 'Your Home Appliances'}</legend>
         <div className="choice-row">
           {catalog.map((app) => (
             <label key={app.id} className="choice-tile">
               <input
                 type="checkbox"
                 checked={selected.includes(app.id)}
-                disabled={savingId !== null}
-                onChange={() => toggleAppliance(app.id)}
+                disabled={Boolean(readOnly) || savingId !== null}
+                onChange={() => !readOnly && toggleAppliance(app.id)}
               />
               <span>{app.name}</span>
             </label>
@@ -53,7 +57,8 @@ export function WhatToCut({ userId, data, onUpdated }: Props) {
 
       {!data.forecast?.forecastReady ? (
         <p className="hint" style={{ margin: 0 }}>
-          {cuts?.headline || 'Tick the appliances in your home. Suggestions appear once your forecast is ready.'}
+          {cuts?.headline ||
+            `Tick the appliances in your ${isOffice ? 'office' : 'home'}. Suggestions appear once your forecast is ready.`}
         </p>
       ) : cuts && cuts.needsCut ? (
         <>
