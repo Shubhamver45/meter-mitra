@@ -134,6 +134,9 @@ def _compute_dashboard(
         tariff=tariff,
         cycle_days=cycle_days,
         connection_type=conn_type,
+        sanctioned_load_kw=user.get("sanctionedLoadKw"),
+        fuel_adjustment=float(user.get("fuelAdjustment") or 0.0),
+        prompt_payment_rebate=float(user.get("promptPaymentRebate") or 0.0),
     )
 
     appliances = user.get("appliances") if user.get("appliances") is not None else []
@@ -442,13 +445,20 @@ def handle_request(
         if not math.isfinite(baseline_reading) or baseline_reading < 0:
             return 400, {"error": "baselineReading must be a valid non-negative number."}
 
+        utility = str(body.get("utility") or ("GOA_ED" if str(body.get("connectionType") or "").upper() == "GOA_LTDS_II" else "MSEDCL")).upper()
         purpose = "office" if str(body.get("purpose") or "").lower() == "office" else "home"
         default_label = "My Office" if purpose == "office" else "My Home"
         label = str(body.get("householdName") or "").strip() or default_label
-        default_conn = "COMMERCIAL_LT_II" if purpose == "office" else "SINGLE_PHASE"
+        default_conn = (
+            "GOA_LTDS_II"
+            if utility == "GOA_ED"
+            else ("COMMERCIAL_LT_II" if purpose == "office" else "SINGLE_PHASE")
+        )
         conn_type = str(body.get("connectionType") or default_conn).upper()
         if conn_type not in DEFAULT_TARIFF_SCHEDULES:
             conn_type = default_conn
+        if conn_type == "GOA_LTDS_II":
+            utility = "GOA_ED"
 
         meter_id: Optional[str] = None
         if account:
@@ -515,11 +525,27 @@ def handle_request(
             "userId": user_id,
             "accountId": account["accountId"] if account else None,
             "meterId": meter_id or user_id,
+            "utility": utility,
             "purpose": purpose,
             "householdName": label,
             "baselineReading": round(baseline_reading, 2),
             "baselineDate": baseline_date,
             "connectionType": conn_type,
+            "sanctionedLoadKw": (
+                float(body["sanctionedLoadKw"])
+                if body.get("sanctionedLoadKw") not in (None, "")
+                else existing_dict.get("sanctionedLoadKw", 4.46 if conn_type == "GOA_LTDS_II" else None)
+            ),
+            "fuelAdjustment": (
+                float(body["fuelAdjustment"])
+                if body.get("fuelAdjustment") not in (None, "")
+                else float(existing_dict.get("fuelAdjustment") or 0.0)
+            ),
+            "promptPaymentRebate": (
+                float(body["promptPaymentRebate"])
+                if body.get("promptPaymentRebate") not in (None, "")
+                else float(existing_dict.get("promptPaymentRebate") or 0.0)
+            ),
             "cycleDays": max(1, min(60, int(body.get("cycleDays") or 30))),
             "appliances": default_appliances,
             "email": default_email,

@@ -9,7 +9,7 @@ export interface MeterSummary {
   meterId: string;
   householdName: string;
   purpose: 'home' | 'office';
-  connectionType: 'SINGLE_PHASE' | 'THREE_PHASE' | 'COMMERCIAL_LT_II';
+  connectionType: 'SINGLE_PHASE' | 'THREE_PHASE' | 'COMMERCIAL_LT_II' | 'GOA_LTDS_II';
   baselineReading: number;
   baselineDate: string;
 }
@@ -25,20 +25,31 @@ export interface SlabBreakdown {
 
 export interface BillEstimate {
   estimated: boolean;
+  utility?: 'MSEDCL' | 'GOA_ED';
+  billingModel?: 'msedcl' | 'demand_flat_duty';
   units: number;
   cycleDays: number;
   prorataScale: number;
   tariffId?: string;
   orderRef?: string;
   activeSlab: string;
+  sanctionedLoadKw?: number;
+  billingDemandKw?: number;
+  fixedChargePerKw?: number;
   fixedCharge: number;
   energyCharge: number;
   wheelingCharge: number;
   facCharge: number;
+  fuelAdjustment?: number;
+  promptPaymentRebate?: number;
   electricityDutyPct: number;
+  electricityDutyPerUnit?: number;
   electricityDuty: number;
+  publicLightingDutyPerUnit?: number;
+  publicLightingDuty?: number;
   taxOnSale: number;
   totalEstimatedBill: number;
+  payableBill?: number;
   marginalUnitCostWithDuty: number;
   slabBreakdown: SlabBreakdown[];
 }
@@ -114,11 +125,15 @@ export interface MeterReading {
 export interface UserProfile {
   userId: string;
   meterId: string;
+  utility?: 'MSEDCL' | 'GOA_ED';
   purpose: 'home' | 'office';
   householdName: string;
   baselineReading: number;
   baselineDate: string;
-  connectionType: 'SINGLE_PHASE' | 'THREE_PHASE' | 'COMMERCIAL_LT_II';
+  connectionType: 'SINGLE_PHASE' | 'THREE_PHASE' | 'COMMERCIAL_LT_II' | 'GOA_LTDS_II';
+  sanctionedLoadKw?: number | null;
+  fuelAdjustment?: number;
+  promptPaymentRebate?: number;
   cycleDays: number;
   appliances: string[];
   email?: string;

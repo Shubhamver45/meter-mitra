@@ -64,6 +64,36 @@ class TariffTests(unittest.TestCase):
         self.assertAlmostEqual(bill["electricityDuty"], 500.85, places=2)
         self.assertAlmostEqual(bill["totalEstimatedBill"], 3805.85, places=2)
 
+    def test_goa_ltds_ii_domestic_31_units(self):
+        # Test both via DynamoDB-style Goa schedule slabs AND explicit (units, rate) pairs.
+        bill = calculate_bill(
+            31,
+            connection_type="GOA_LTDS_II",
+            sanctioned_load_kw=4.46,
+            fuel_adjustment=0.56,
+            prompt_payment_rebate=-1.48,
+            energy_pairs=[(23, 1.95), (8, 2.10)],
+        )
+        self.assertEqual(bill["billingDemandKw"], 3.79)
+        self.assertAlmostEqual(bill["fixedCharge"], 94.75, places=2)
+        self.assertAlmostEqual(bill["energyCharge"], 61.65, places=2)
+        self.assertAlmostEqual(bill["fuelAdjustment"], 0.56, places=2)
+        self.assertAlmostEqual(bill["promptPaymentRebate"], -1.48, places=2)
+        self.assertAlmostEqual(bill["electricityDuty"], 6.20, places=2)
+        self.assertAlmostEqual(bill["publicLightingDuty"], 1.55, places=2)
+        self.assertAlmostEqual(bill["totalEstimatedBill"], 163.23, places=2)
+        self.assertAlmostEqual(bill["payableBill"], 163.00, places=2)
+
+        bill_from_schedule = calculate_bill(
+            31,
+            connection_type="GOA_LTDS_II",
+            sanctioned_load_kw=4.46,
+            fuel_adjustment=0.56,
+            prompt_payment_rebate=-1.48,
+        )
+        self.assertAlmostEqual(bill_from_schedule["totalEstimatedBill"], 163.23, places=2)
+        self.assertAlmostEqual(bill_from_schedule["payableBill"], 163.00, places=2)
+
 
 if __name__ == "__main__":
     unittest.main()

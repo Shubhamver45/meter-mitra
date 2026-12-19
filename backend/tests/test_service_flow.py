@@ -535,6 +535,62 @@ class ServiceFlowTests(unittest.TestCase):
         self.assertNotIn("kVAh", body["error"])
         self.assertTrue(any("RuntimeError: boom" in line for line in logs.output))
 
+    def test_goa_utility_setup_and_forecast_from_tariff_store(self):
+        now = datetime.now(timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0)
+        st, reg = handle_request(
+            "POST",
+            "/auth/register",
+            body={"identifier": "goa@example.com", "pin": "1234", "displayName": "Goa Home"},
+        )
+        self.assertEqual(st, 200)
+        headers = {"Authorization": f"Bearer {reg['token']}"}
+
+        st, setup_res = handle_request(
+            "POST",
+            "/setup",
+            headers=headers,
+            body={
+                "utility": "GOA_ED",
+                "purpose": "home",
+                "householdName": "Panaji Home",
+                "baselineReading": 1200.0,
+                "baselineDate": (now - timedelta(days=30)).strftime("%Y-%m-%d"),
+                "connectionType": "GOA_LTDS_II",
+                "sanctionedLoadKw": 4.46,
+                "fuelAdjustment": 0.56,
+                "promptPaymentRebate": -1.48,
+            },
+        )
+        self.assertEqual(st, 200)
+        meter_id = setup_res["user"]["meterId"]
+        self.assertEqual(setup_res["tariff"]["tariffId"], "GOA_LTDS_II_DOMESTIC")
+
+        handle_request(
+            "POST",
+            "/readings",
+            headers=headers,
+            body={
+                "meterId": meter_id,
+                "readingKwh": 1215.0,
+                "timestamp": (now - timedelta(days=15)).isoformat().replace("+00:00", "Z"),
+            },
+        )
+        st, dash = handle_request(
+            "POST",
+            "/readings",
+            headers=headers,
+            body={
+                "meterId": meter_id,
+                "readingKwh": 1231.0,
+                "timestamp": now.isoformat().replace("+00:00", "Z"),
+            },
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(dash["forecast"]["forecastReady"])
+        self.assertEqual(dash["forecast"]["projectedUnits"], 31.0)
+        self.assertAlmostEqual(dash["slabRisk"]["projectedBill"]["totalEstimatedBill"], 163.23, places=2)
+        self.assertAlmostEqual(dash["slabRisk"]["projectedBill"]["payableBill"], 163.00, places=2)
+
 
 if __name__ == "__main__":
     unittest.main()

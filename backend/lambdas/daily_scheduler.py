@@ -52,6 +52,9 @@ def run_daily_check() -> List[Dict[str, Any]]:
             tariff=tariff,
             cycle_days=cycle_days,
             connection_type=conn_type,
+            sanctioned_load_kw=user.get("sanctionedLoadKw"),
+            fuel_adjustment=float(user.get("fuelAdjustment") or 0.0),
+            prompt_payment_rebate=float(user.get("promptPaymentRebate") or 0.0),
         )
         cuts = build_what_to_cut(
             excess_units=slab_risk["excessUnits"] if (forecast["forecastReady"] and slab_risk["isCrossingSlab"]) else 0.0,

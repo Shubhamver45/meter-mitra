@@ -120,11 +120,15 @@ export function fetchDemoDashboard(): Promise<DashboardResponse> {
 
 export function submitSetup(payload: {
   meterId?: string;
+  utility?: 'MSEDCL' | 'GOA_ED';
   purpose: 'home' | 'office';
   householdName: string;
   baselineReading: number;
   baselineDate: string;
-  connectionType: 'SINGLE_PHASE' | 'THREE_PHASE' | 'COMMERCIAL_LT_II';
+  connectionType: 'SINGLE_PHASE' | 'THREE_PHASE' | 'COMMERCIAL_LT_II' | 'GOA_LTDS_II';
+  sanctionedLoadKw?: number;
+  fuelAdjustment?: number;
+  promptPaymentRebate?: number;
   cycleDays: number;
   email?: string;
   todayDate?: string;

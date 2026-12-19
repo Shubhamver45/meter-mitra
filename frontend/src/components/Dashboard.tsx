@@ -17,7 +17,12 @@ export function Dashboard({ data }: Props) {
   const targetLimit = risk.targetSlabLimit;
   const readings = data.readings || [];
 
-  const slabMarkerUnits = data.user?.connectionType === 'COMMERCIAL_LT_II' ? 200 : 100;
+  const slabMarkerUnits =
+    data.user?.connectionType === 'COMMERCIAL_LT_II'
+      ? 200
+      : data.user?.connectionType === 'GOA_LTDS_II'
+        ? 23
+        : 100;
   const maxBar = Math.max(forecast.projectedUnits, slabMarkerUnits, 1);
   const usedPct = Math.min(100, (forecast.unitsUsedSoFar / maxBar) * 100);
   const projDelta = Math.max(0, forecast.projectedUnits - forecast.unitsUsedSoFar);
@@ -31,11 +36,13 @@ export function Dashboard({ data }: Props) {
   const markerPct = Math.min(100, (slabMarkerUnits / maxBar) * 100);
 
   const connectionLabel =
-    data.user?.connectionType === 'COMMERCIAL_LT_II'
-      ? 'Office Commercial LT-II'
-      : data.user?.connectionType === 'THREE_PHASE'
-        ? 'Home 3-Phase'
-        : 'Home 1-Phase';
+    data.user?.connectionType === 'GOA_LTDS_II'
+      ? 'Goa LTDS-II Domestic'
+      : data.user?.connectionType === 'COMMERCIAL_LT_II'
+        ? 'Office Commercial LT-II'
+        : data.user?.connectionType === 'THREE_PHASE'
+          ? 'Home 3-Phase'
+          : 'Home 1-Phase';
 
   return (
     <>
@@ -85,8 +92,12 @@ export function Dashboard({ data }: Props) {
                 </span>
               </div>
               <div className="metric-box">
-                <span className="metric-label">Estimated Bill (MSEDCL)</span>
-                <span className="metric-value">₹{bill.totalEstimatedBill.toFixed(0)}</span>
+                <span className="metric-label">
+                  Estimated Bill ({bill.utility === 'GOA_ED' ? 'Goa ED' : 'MSEDCL'})
+                </span>
+                <span className="metric-value">
+                  ₹{(bill.payableBill ?? bill.totalEstimatedBill).toFixed(0)}
+                </span>
                 <span className="metric-sub">
                   Estimated · {bill.activeSlab}
                 </span>
@@ -143,7 +154,7 @@ export function Dashboard({ data }: Props) {
                 <strong>Before-the-Bill Warning:</strong> You are projected to cross the{' '}
                 <strong>{targetLimit.toFixed(0)}-unit</strong> slab by{' '}
                 <strong>{risk.excessUnits.toFixed(0)} units</strong>. Marginal unit cost jumps to{' '}
-                <strong>₹{bill.marginalUnitCostWithDuty.toFixed(2)}/unit</strong> (incl. wheeling &amp; {bill.electricityDutyPct}% duty).
+                <strong>₹{bill.marginalUnitCostWithDuty.toFixed(2)}/unit</strong>.
               </div>
             )}
           </>
@@ -167,40 +178,87 @@ export function Dashboard({ data }: Props) {
                 </tr>
               </thead>
               <tbody>
-                <tr>
-                  <td>Fixed Charge ({connectionLabel})</td>
-                  <td>₹{bill.fixedCharge.toFixed(2)}</td>
-                </tr>
-                {bill.slabBreakdown
-                  .filter((s) => s.units > 0)
-                  .map((s) => (
-                    <tr key={s.label}>
+                {bill.billingModel === 'demand_flat_duty' ? (
+                  <>
+                    <tr>
                       <td>
-                        Energy ({s.label}: {s.units.toFixed(1)} u × ₹{s.energyRate.toFixed(2)})
+                        Fixed Charge ({bill.billingDemandKw?.toFixed(2)} kW @ ₹{bill.fixedChargePerKw?.toFixed(0)}/kW)
                       </td>
-                      <td>₹{s.energyAmount.toFixed(2)}</td>
+                      <td>₹{bill.fixedCharge.toFixed(2)}</td>
                     </tr>
-                  ))}
-                <tr>
-                  <td>Wheeling Charge ({bill.units.toFixed(1)} u × ₹1.60)</td>
-                  <td>₹{bill.wheelingCharge.toFixed(2)}</td>
-                </tr>
-                <tr>
-                  <td>FAC (Fuel Adjustment Charge)</td>
-                  <td>₹{bill.facCharge.toFixed(2)}</td>
-                </tr>
-                <tr>
-                  <td>Electricity Duty ({bill.electricityDutyPct}%)</td>
-                  <td>₹{bill.electricityDuty.toFixed(2)}</td>
-                </tr>
-                <tr>
-                  <td>
-                    <strong>Estimated Total</strong>
-                  </td>
-                  <td>
-                    <strong>₹{bill.totalEstimatedBill.toFixed(2)}</strong>
-                  </td>
-                </tr>
+                    {bill.slabBreakdown
+                      .filter((s) => s.units > 0)
+                      .map((s) => (
+                        <tr key={s.label}>
+                          <td>
+                            Energy ({s.label}: {s.units.toFixed(1)} u × ₹{s.energyRate.toFixed(2)})
+                          </td>
+                          <td>₹{s.energyAmount.toFixed(2)}</td>
+                        </tr>
+                      ))}
+                    <tr>
+                      <td>Fuel Adjustment</td>
+                      <td>₹{(bill.fuelAdjustment ?? 0).toFixed(2)}</td>
+                    </tr>
+                    <tr>
+                      <td>Prompt-Payment Rebate</td>
+                      <td>₹{(bill.promptPaymentRebate ?? 0).toFixed(2)}</td>
+                    </tr>
+                    <tr>
+                      <td>Electricity Duty ({bill.units.toFixed(1)} u × ₹{(bill.electricityDutyPerUnit ?? 0.2).toFixed(2)})</td>
+                      <td>₹{bill.electricityDuty.toFixed(2)}</td>
+                    </tr>
+                    <tr>
+                      <td>Public Lighting Duty ({bill.units.toFixed(1)} u × ₹{(bill.publicLightingDutyPerUnit ?? 0.05).toFixed(2)})</td>
+                      <td>₹{(bill.publicLightingDuty ?? 0).toFixed(2)}</td>
+                    </tr>
+                    <tr>
+                      <td>
+                        <strong>Estimated Total (Payable ₹{(bill.payableBill ?? bill.totalEstimatedBill).toFixed(2)})</strong>
+                      </td>
+                      <td>
+                        <strong>₹{bill.totalEstimatedBill.toFixed(2)}</strong>
+                      </td>
+                    </tr>
+                  </>
+                ) : (
+                  <>
+                    <tr>
+                      <td>Fixed Charge ({connectionLabel})</td>
+                      <td>₹{bill.fixedCharge.toFixed(2)}</td>
+                    </tr>
+                    {bill.slabBreakdown
+                      .filter((s) => s.units > 0)
+                      .map((s) => (
+                        <tr key={s.label}>
+                          <td>
+                            Energy ({s.label}: {s.units.toFixed(1)} u × ₹{s.energyRate.toFixed(2)})
+                          </td>
+                          <td>₹{s.energyAmount.toFixed(2)}</td>
+                        </tr>
+                      ))}
+                    <tr>
+                      <td>Wheeling Charge ({bill.units.toFixed(1)} u × ₹1.60)</td>
+                      <td>₹{bill.wheelingCharge.toFixed(2)}</td>
+                    </tr>
+                    <tr>
+                      <td>FAC (Fuel Adjustment Charge)</td>
+                      <td>₹{bill.facCharge.toFixed(2)}</td>
+                    </tr>
+                    <tr>
+                      <td>Electricity Duty ({bill.electricityDutyPct}%)</td>
+                      <td>₹{bill.electricityDuty.toFixed(2)}</td>
+                    </tr>
+                    <tr>
+                      <td>
+                        <strong>Estimated Total</strong>
+                      </td>
+                      <td>
+                        <strong>₹{bill.totalEstimatedBill.toFixed(2)}</strong>
+                      </td>
+                    </tr>
+                  </>
+                )}
               </tbody>
             </table>
           </details>

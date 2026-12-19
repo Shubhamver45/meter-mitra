@@ -19,6 +19,11 @@ function getLocalIsoDate(): string {
 
 export function SetupScreen({ initialUser, onComplete, onReset, onCancel }: Props) {
   const today = getLocalIsoDate();
+  const initialUtility: 'MSEDCL' | 'GOA_ED' =
+    initialUser?.utility === 'GOA_ED' || initialUser?.connectionType === 'GOA_LTDS_II'
+      ? 'GOA_ED'
+      : 'MSEDCL';
+  const [utility, setUtility] = useState<'MSEDCL' | 'GOA_ED'>(initialUtility);
   const [purpose, setPurpose] = useState<'home' | 'office'>(initialUser?.purpose || 'home');
   const [householdName, setHouseholdName] = useState(
     initialUser?.householdName || (initialUser?.purpose === 'office' ? 'My Office' : 'My Home'),
@@ -28,8 +33,19 @@ export function SetupScreen({ initialUser, onComplete, onReset, onCancel }: Prop
   );
   const [baselineDate, setBaselineDate] = useState(initialUser?.baselineDate || today);
   const [connectionType, setConnectionType] = useState<
-    'SINGLE_PHASE' | 'THREE_PHASE' | 'COMMERCIAL_LT_II'
+    'SINGLE_PHASE' | 'THREE_PHASE' | 'COMMERCIAL_LT_II' | 'GOA_LTDS_II'
   >(initialUser?.connectionType || 'SINGLE_PHASE');
+  const [sanctionedLoadKw, setSanctionedLoadKw] = useState(
+    initialUser?.sanctionedLoadKw !== undefined && initialUser?.sanctionedLoadKw !== null
+      ? String(initialUser.sanctionedLoadKw)
+      : '4.46',
+  );
+  const [fuelAdjustment, setFuelAdjustment] = useState(
+    initialUser?.fuelAdjustment !== undefined ? String(initialUser.fuelAdjustment) : '0',
+  );
+  const [promptPaymentRebate, setPromptPaymentRebate] = useState(
+    initialUser?.promptPaymentRebate !== undefined ? String(initialUser.promptPaymentRebate) : '0',
+  );
   const [cycleDays, setCycleDays] = useState(String(initialUser?.cycleDays || 30));
   const [email, setEmail] = useState(initialUser?.email || '');
   const [submitting, setSubmitting] = useState(false);
@@ -37,9 +53,19 @@ export function SetupScreen({ initialUser, onComplete, onReset, onCancel }: Prop
   const [resetting, setResetting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  function handleUtilityChange(nextUtility: 'MSEDCL' | 'GOA_ED') {
+    setUtility(nextUtility);
+    if (nextUtility === 'GOA_ED') {
+      setPurpose('home');
+      setConnectionType('GOA_LTDS_II');
+    } else if (connectionType === 'GOA_LTDS_II') {
+      setConnectionType(purpose === 'office' ? 'COMMERCIAL_LT_II' : 'SINGLE_PHASE');
+    }
+  }
+
   function handlePurposeChange(nextPurpose: 'home' | 'office') {
     setPurpose(nextPurpose);
-    if (!initialUser) {
+    if (!initialUser && utility === 'MSEDCL') {
       if (nextPurpose === 'office') {
         if (householdName === 'My Home' || !householdName.trim()) setHouseholdName('My Office');
         setConnectionType('COMMERCIAL_LT_II');
@@ -69,11 +95,19 @@ export function SetupScreen({ initialUser, onComplete, onReset, onCancel }: Prop
     try {
       const data = await submitSetup({
         meterId: initialUser?.meterId,
-        purpose,
+        utility,
+        purpose: utility === 'GOA_ED' ? 'home' : purpose,
         householdName: householdName.trim() || (purpose === 'office' ? 'My Office' : 'My Home'),
         baselineReading: parsedReading,
         baselineDate,
-        connectionType,
+        connectionType: utility === 'GOA_ED' ? 'GOA_LTDS_II' : connectionType,
+        ...(utility === 'GOA_ED'
+          ? {
+              sanctionedLoadKw: Number(sanctionedLoadKw) || 4.46,
+              fuelAdjustment: Number(fuelAdjustment) || 0,
+              promptPaymentRebate: Number(promptPaymentRebate) || 0,
+            }
+          : {}),
         cycleDays: Number(cycleDays) || 30,
         email: email.trim() || undefined,
         todayDate: today,
@@ -111,30 +145,58 @@ export function SetupScreen({ initialUser, onComplete, onReset, onCancel }: Prop
 
       <form onSubmit={handleSubmit} noValidate>
         <fieldset>
-          <legend>Purpose</legend>
+          <legend>Electricity Utility</legend>
           <div className="choice-row">
             <label className="choice-tile">
               <input
                 type="radio"
-                name="purpose"
-                value="home"
-                checked={purpose === 'home'}
-                onChange={() => handlePurposeChange('home')}
+                name="utility"
+                value="MSEDCL"
+                checked={utility === 'MSEDCL'}
+                onChange={() => handleUtilityChange('MSEDCL')}
               />
-              Home (Residential)
+              MSEDCL (Maharashtra)
             </label>
             <label className="choice-tile">
               <input
                 type="radio"
-                name="purpose"
-                value="office"
-                checked={purpose === 'office'}
-                onChange={() => handlePurposeChange('office')}
+                name="utility"
+                value="GOA_ED"
+                checked={utility === 'GOA_ED'}
+                onChange={() => handleUtilityChange('GOA_ED')}
               />
-              Office / Shop (Commercial)
+              Goa Electricity Dept (LTDS-II)
             </label>
           </div>
         </fieldset>
+
+        {utility === 'MSEDCL' && (
+          <fieldset>
+            <legend>Purpose</legend>
+            <div className="choice-row">
+              <label className="choice-tile">
+                <input
+                  type="radio"
+                  name="purpose"
+                  value="home"
+                  checked={purpose === 'home'}
+                  onChange={() => handlePurposeChange('home')}
+                />
+                Home (Residential)
+              </label>
+              <label className="choice-tile">
+                <input
+                  type="radio"
+                  name="purpose"
+                  value="office"
+                  checked={purpose === 'office'}
+                  onChange={() => handlePurposeChange('office')}
+                />
+                Office / Shop (Commercial)
+              </label>
+            </div>
+          </fieldset>
+        )}
 
         <div className="form-group">
           <label htmlFor="household-name">Meter Label</label>
@@ -184,41 +246,83 @@ export function SetupScreen({ initialUser, onComplete, onReset, onCancel }: Prop
           />
         </div>
 
-        <fieldset>
-          <legend>MSEDCL Connection Tariff</legend>
-          <div className="choice-row">
-            <label className="choice-tile">
+        {utility === 'MSEDCL' ? (
+          <fieldset>
+            <legend>MSEDCL Connection Tariff</legend>
+            <div className="choice-row">
+              <label className="choice-tile">
+                <input
+                  type="radio"
+                  name="connectionType"
+                  value="SINGLE_PHASE"
+                  checked={connectionType === 'SINGLE_PHASE'}
+                  onChange={() => setConnectionType('SINGLE_PHASE')}
+                />
+                Home 1-Phase (LT-I)
+              </label>
+              <label className="choice-tile">
+                <input
+                  type="radio"
+                  name="connectionType"
+                  value="THREE_PHASE"
+                  checked={connectionType === 'THREE_PHASE'}
+                  onChange={() => setConnectionType('THREE_PHASE')}
+                />
+                Home 3-Phase (LT-I)
+              </label>
+              <label className="choice-tile" style={{ gridColumn: '1 / -1' }}>
+                <input
+                  type="radio"
+                  name="connectionType"
+                  value="COMMERCIAL_LT_II"
+                  checked={connectionType === 'COMMERCIAL_LT_II'}
+                  onChange={() => setConnectionType('COMMERCIAL_LT_II')}
+                />
+                Office / Shop Commercial (LT-II)
+              </label>
+            </div>
+          </fieldset>
+        ) : (
+          <fieldset>
+            <legend>Goa LTDS-II Domestic Details (Optional Adjustments)</legend>
+            <div className="form-group">
+              <label htmlFor="sanctioned-load">Sanctioned Load (kW)</label>
               <input
-                type="radio"
-                name="connectionType"
-                value="SINGLE_PHASE"
-                checked={connectionType === 'SINGLE_PHASE'}
-                onChange={() => setConnectionType('SINGLE_PHASE')}
+                id="sanctioned-load"
+                name="sanctionedLoadKw"
+                type="text"
+                inputMode="decimal"
+                value={sanctionedLoadKw}
+                onChange={(e) => setSanctionedLoadKw(e.target.value.replace(',', '.'))}
               />
-              Home 1-Phase (LT-I)
-            </label>
-            <label className="choice-tile">
-              <input
-                type="radio"
-                name="connectionType"
-                value="THREE_PHASE"
-                checked={connectionType === 'THREE_PHASE'}
-                onChange={() => setConnectionType('THREE_PHASE')}
-              />
-              Home 3-Phase (LT-I)
-            </label>
-            <label className="choice-tile" style={{ gridColumn: '1 / -1' }}>
-              <input
-                type="radio"
-                name="connectionType"
-                value="COMMERCIAL_LT_II"
-                checked={connectionType === 'COMMERCIAL_LT_II'}
-                onChange={() => setConnectionType('COMMERCIAL_LT_II')}
-              />
-              Office / Shop Commercial (LT-II)
-            </label>
-          </div>
-        </fieldset>
+            </div>
+            <div className="choice-row">
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label htmlFor="fuel-adj">Fuel Adjustment (₹)</label>
+                <input
+                  id="fuel-adj"
+                  name="fuelAdjustment"
+                  type="text"
+                  inputMode="decimal"
+                  value={fuelAdjustment}
+                  onChange={(e) => setFuelAdjustment(e.target.value.replace(',', '.'))}
+                />
+              </div>
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label htmlFor="pp-rebate">Prompt Rebate (₹)</label>
+                <input
+                  id="pp-rebate"
+                  name="promptPaymentRebate"
+                  type="text"
+                  inputMode="decimal"
+                  placeholder="-1.48"
+                  value={promptPaymentRebate}
+                  onChange={(e) => setPromptPaymentRebate(e.target.value.replace(',', '.'))}
+                />
+              </div>
+            </div>
+          </fieldset>
+        )}
 
         <div className="form-group">
           <label htmlFor="cycle-days">Billing Cycle Length (days)</label>
