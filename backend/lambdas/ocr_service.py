@@ -51,7 +51,7 @@ Rules:
 - Report what unit label is shown next to the main digits in unit_label.
 - If a DIFFERENT unit label (kVAh, kW, MD, PF, V, A, Hz) or date/time is shown next to the main digits, set unit_label to that label and set reading_kwh to null.
 - If NO unit label is visible at all next to the main digits (cropped or faint), set unit_label to "none" and still set reading_kwh if the main digits are clearly readable.
-- Watch carefully for 7-segment LCD glare, partial segments, and decimal points (e.g., 04512.3 vs 45123).
+- Watch carefully for 7-segment LCD glare, partial segments, and faint decimal points on 5+1 digit displays (e.g. 03296.6 where the last digit is tenths).
 - Do not include leading zeros in the numeric JSON value."""
 
 
@@ -110,35 +110,54 @@ def _call_rekognition(bucket: str, key: str, region: str) -> list:
     return detections
 
 
-def _call_bedrock_vision(image_bytes: bytes, image_format: str, region: str) -> Dict[str, Any]:
+def _call_bedrock_vision(
+    image_bytes: bytes,
+    image_format: str,
+    region: str,
+    previous_reading: Optional[float] = None,
+) -> Dict[str, Any]:
     import boto3  # type: ignore
 
-    model_id = os.environ.get(
+    primary = os.environ.get(
         "BEDROCK_MODEL_ID",
         "apac.anthropic.claude-3-5-sonnet-20241022-v2:0",
     )
+    fallback_model = os.environ.get("BEDROCK_FALLBACK_MODEL_ID", "apac.amazon.nova-lite-v1:0")
+    model_ids = [primary] + ([fallback_model] if fallback_model and fallback_model != primary else [])
+
+    prompt = BEDROCK_PROMPT
+    if previous_reading is not None:
+        prompt += f"\nContext: The household's previous confirmed kWh reading was {previous_reading}."
+
     client = boto3.client("bedrock-runtime", region_name=region)
-    resp = client.converse(
-        modelId=model_id,
-        messages=[
-            {
-                "role": "user",
-                "content": [
+    last_exc: Optional[Exception] = None
+    for model_id in model_ids:
+        try:
+            resp = client.converse(
+                modelId=model_id,
+                messages=[
                     {
-                        "image": {
-                            "format": image_format,
-                            "source": {"bytes": image_bytes},
-                        }
-                    },
-                    {"text": BEDROCK_PROMPT},
+                        "role": "user",
+                        "content": [
+                            {
+                                "image": {
+                                    "format": image_format,
+                                    "source": {"bytes": image_bytes},
+                                }
+                            },
+                            {"text": prompt},
+                        ],
+                    }
                 ],
-            }
-        ],
-        inferenceConfig={"maxTokens": 300, "temperature": 0.0},
-    )
-    blocks = resp["output"]["message"]["content"]
-    raw_text = "\n".join(b.get("text", "") for b in blocks if "text" in b)
-    return _parse_bedrock_json(raw_text)
+                inferenceConfig={"maxTokens": 300, "temperature": 0.0},
+            )
+            blocks = resp["output"]["message"]["content"]
+            raw_text = "\n".join(b.get("text", "") for b in blocks if "text" in b)
+            return _parse_bedrock_json(raw_text)
+        except Exception as exc:
+            logger.warning("Bedrock converse failed for model %s: %s", model_id, exc)
+            last_exc = exc
+    raise last_exc or RuntimeError("All Bedrock vision models failed")
 
 
 def _detect_image_format(key: str, image_bytes: Optional[bytes]) -> str:
@@ -255,7 +274,12 @@ def analyze_meter_photo(
         obj = s3.get_object(Bucket=bucket, Key=s3_key)
         img_bytes = obj["Body"].read()
         img_fmt = _detect_image_format(s3_key, img_bytes)
-        bedrock_data = _call_bedrock_vision(img_bytes, img_fmt, region)
+        bedrock_data = _call_bedrock_vision(
+            img_bytes,
+            img_fmt,
+            region,
+            previous_reading=previous_reading,
+        )
     except Exception as exc:
         logger.warning("Bedrock fallback failed for s3://%s/%s: %s", bucket, s3_key, exc)
         # If Rekognition already found a valid in-range candidate without a unit label, return it as unconfirmed.
@@ -344,6 +368,17 @@ def analyze_meter_photo(
         }
 
     numeric_val = float(reading_val)
+    # Handle 5+1 digital meters if Bedrock also omitted a faint decimal dot while previous reading is nearby.
+    if (
+        previous_reading is not None
+        and "." not in str(reading_val)
+        and (numeric_val - previous_reading) > 50.0
+        and numeric_val >= previous_reading * 5
+    ):
+        scaled_val = round(numeric_val / 10.0, 1)
+        if previous_reading <= scaled_val <= previous_reading + 50.0:
+            numeric_val = scaled_val
+
     unit_unconfirmed = unit_label != "kwh"
 
     if previous_reading is not None and numeric_val < previous_reading:

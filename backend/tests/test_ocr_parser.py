@@ -98,6 +98,17 @@ class OcrParserTests(unittest.TestCase):
         self.assertTrue(res["screen"]["isKwhScreen"])
         self.assertFalse(res["needsFallback"])
 
+    def test_recovers_missing_decimal_on_032966_against_3293(self):
+        res = extract_candidate_reading(
+            [{"text": "032966", "confidence": 99.9}],
+            previous_reading=3293.0,
+        )
+        self.assertEqual(res["readingKwh"], 3296.6)
+        self.assertTrue(res["inferredDecimal"])
+        self.assertTrue(res["unitUnconfirmed"])
+        self.assertTrue(res["needsFallback"])
+        self.assertTrue(res["screen"]["isKwhScreen"])
+
     def test_rejects_over_50_units_even_high_confidence(self):
         high = extract_candidate_reading(
             [{"text": "kWh", "confidence": 99.0}, {"text": "4530", "confidence": 99.8}],

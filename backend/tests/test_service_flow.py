@@ -441,6 +441,48 @@ class ServiceFlowTests(unittest.TestCase):
                 parsed = json.loads(resp["body"])
                 self.assertEqual(parsed["readingKwh"], 4471.5)
                 self.assertFalse(parsed["unitUnconfirmed"])
+
+            # Real photo case: '032966' with missing unit label against last reading 3293 -> Bedrock sees 3296.6 (or falls back gracefully)
+            handle_request(
+                "POST",
+                "/setup",
+                body={
+                    "userId": "u3293",
+                    "householdName": "My Home",
+                    "baselineReading": 3288.0,
+                    "baselineDate": "2026-12-18",
+                },
+            )
+            handle_request(
+                "POST",
+                "/readings",
+                body={
+                    "userId": "u3293",
+                    "readingKwh": 3293.0,
+                    "timestamp": "2026-12-19T07:43:27Z",
+                },
+            )
+            with patch.dict(sys.modules, {"boto3": fake_boto3}), patch(
+                "lambdas.ocr_service._wait_for_s3_object", return_value=True
+            ), patch(
+                "lambdas.ocr_service._call_rekognition",
+                return_value=[{"text": "032966", "confidence": 99.9}],
+            ), patch(
+                "lambdas.ocr_service._call_bedrock_vision",
+                side_effect=RuntimeError("Bedrock access not enabled"),
+            ):
+                resp = api_lambda_handler(
+                    {
+                        "requestContext": {"http": {"method": "POST"}},
+                        "rawPath": "/api/analyze-meter",
+                        "body": json.dumps({"userId": "u3293", "s3Key": "meters/u3293/green.jpg"}),
+                    },
+                    None,
+                )
+                self.assertEqual(resp["statusCode"], 200)
+                parsed = json.loads(resp["body"])
+                self.assertEqual(parsed["readingKwh"], 3296.6)
+                self.assertTrue(parsed["unitUnconfirmed"])
         finally:
             os.environ.pop("PHOTOS_BUCKET", None)
 

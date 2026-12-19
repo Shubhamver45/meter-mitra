@@ -186,6 +186,7 @@ def extract_candidate_reading(
         }
 
     candidates: List[Dict[str, Any]] = []
+    decimal_candidates: List[Dict[str, Any]] = []
     lower_candidates: List[Dict[str, Any]] = []
     over_range_candidates: List[Dict[str, Any]] = []
 
@@ -239,6 +240,19 @@ def extract_candidate_reading(
                     lower_candidates.append(candidate)
                     continue
                 if (val - previous_reading) > max_delta:
+                    # Handle 5+1 digital meters (e.g. '032966' -> 3296.6) where OCR drops the faint decimal dot.
+                    if "." not in m and val >= previous_reading * 5:
+                        scaled = round(val / 10.0, 1)
+                        if previous_reading <= scaled <= previous_reading + max_delta:
+                            decimal_candidates.append(
+                                {
+                                    **candidate,
+                                    "value": scaled,
+                                    "inferredDecimal": True,
+                                    "rankScore": score + 20.0,
+                                }
+                            )
+                            continue
                     over_range_candidates.append(candidate)
                     continue
                 candidate["rankScore"] += 25.0
@@ -246,6 +260,27 @@ def extract_candidate_reading(
             candidates.append(candidate)
 
     if not candidates:
+        if decimal_candidates:
+            best_dec = max(decimal_candidates, key=lambda c: c["rankScore"])
+            unit_unconfirmed = not best_dec["nearKwh"]
+            screen_out = dict(screen)
+            screen_out["isKwhScreen"] = True
+            screen_out["unitUnconfirmed"] = unit_unconfirmed
+            if unit_unconfirmed:
+                screen_out["message"] = UNCONFIRMED_UNIT_MESSAGE
+            return {
+                "readingKwh": best_dec["value"],
+                "rawToken": best_dec["raw"],
+                "confidence": best_dec["ocrConfidence"],
+                "screen": screen_out,
+                "needsFallback": True,  # Always ask Bedrock Vision to verify the faint decimal dot & unit label.
+                "unitUnconfirmed": unit_unconfirmed,
+                "inferredDecimal": True,
+                "rejectedOutOfRange": False,
+                "lowerThanPrevious": False,
+                "rawLines": lines,
+            }
+
         if lower_candidates and previous_reading is not None:
             best_lower = max(lower_candidates, key=lambda c: c["rankScore"])
             unit_unconfirmed = not best_lower["nearKwh"]
