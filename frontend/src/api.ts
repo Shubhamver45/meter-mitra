@@ -16,6 +16,18 @@ export class AuthError extends Error {
   }
 }
 
+export class ApiError extends Error {
+  data?: Record<string, unknown>;
+  s3Key?: string;
+
+  constructor(message: string, data?: Record<string, unknown>, s3Key?: string) {
+    super(message);
+    this.name = 'ApiError';
+    this.data = data;
+    this.s3Key = s3Key;
+  }
+}
+
 export function getStoredToken(): string | null {
   try {
     return window.localStorage.getItem(TOKEN_STORAGE_KEY);
@@ -73,7 +85,10 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     throw new AuthError(data.error || 'Session expired. Please sign in again.');
   }
   if (!res.ok) {
-    throw new Error(data.error || `Request failed (${res.status})`);
+    throw new ApiError(
+      data.error || `Request failed (${res.status})`,
+      data as Record<string, unknown>,
+    );
   }
   return data as T;
 }
@@ -219,15 +234,22 @@ export async function uploadAndAnalyzeMeter(
     throw new Error('Photo upload failed, please try again');
   }
 
-  const analysis = await requestJson<AnalyzeMeterResponse>('/analyze-meter', {
-    method: 'POST',
-    body: JSON.stringify({
-      meterId,
-      s3Key: uploadMeta.s3Key,
-    }),
-  });
+  try {
+    const analysis = await requestJson<AnalyzeMeterResponse>('/analyze-meter', {
+      method: 'POST',
+      body: JSON.stringify({
+        meterId,
+        s3Key: uploadMeta.s3Key,
+      }),
+    });
 
-  return { s3Key: uploadMeta.s3Key, analysis };
+    return { s3Key: uploadMeta.s3Key, analysis };
+  } catch (err) {
+    if (err instanceof ApiError) {
+      throw new ApiError(err.message, err.data, uploadMeta.s3Key);
+    }
+    throw err;
+  }
 }
 
 export function confirmMeterReading(

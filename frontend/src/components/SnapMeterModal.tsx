@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useRef, useState } from 'react';
-import { confirmMeterReading, uploadAndAnalyzeMeter } from '../api';
+import { ApiError, confirmMeterReading, uploadAndAnalyzeMeter } from '../api';
 import type { AnalyzeMeterResponse, DashboardResponse } from '../types';
 
 interface Props {
@@ -61,6 +61,16 @@ export function SnapMeterModal({ meterId, open, previousReading, onClose, onSave
         setInitialOcrReading(res.readingKwh);
       }
     } catch (err) {
+      if (err instanceof ApiError) {
+        if (err.s3Key) {
+          setS3Key(err.s3Key);
+        }
+        const candidate = err.data?.readingKwh;
+        if (typeof candidate === 'number' && Number.isFinite(candidate)) {
+          setReadingInput(String(candidate));
+          setInitialOcrReading(candidate);
+        }
+      }
       setError(err instanceof Error ? err.message : 'OCR analysis failed.');
     } finally {
       setAnalyzing(false);
