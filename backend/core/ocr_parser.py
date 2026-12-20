@@ -253,6 +253,16 @@ def extract_candidate_reading(
                                 }
                             )
                             continue
+                        if 0 < (previous_reading - scaled) <= max_delta:
+                            lower_candidates.append(
+                                {
+                                    **candidate,
+                                    "value": scaled,
+                                    "inferredDecimal": True,
+                                    "rankScore": score + 15.0,
+                                }
+                            )
+                            continue
                     over_range_candidates.append(candidate)
                     continue
                 candidate["rankScore"] += 25.0
@@ -289,8 +299,9 @@ def extract_candidate_reading(
                 "rawToken": best_lower["raw"],
                 "confidence": best_lower["ocrConfidence"],
                 "screen": screen,
-                "needsFallback": unit_unconfirmed or best_lower["ocrConfidence"] < 92.0,
+                "needsFallback": unit_unconfirmed or best_lower["ocrConfidence"] < 92.0 or bool(best_lower.get("inferredDecimal")),
                 "unitUnconfirmed": unit_unconfirmed,
+                "inferredDecimal": bool(best_lower.get("inferredDecimal")),
                 "rejectedOutOfRange": False,
                 "lowerThanPrevious": True,
                 "errorMessage": lower_reading_message(previous_reading),

@@ -238,7 +238,7 @@ def analyze_meter_photo(
 
     parsed = extract_candidate_reading(detections, previous_reading)
 
-    if parsed["screen"].get("explicitNonKwh") or parsed.get("rejectedOutOfRange"):
+    if parsed["screen"].get("explicitNonKwh"):
         return {
             "provider": "rekognition",
             "bedrockFallbackUsed": False,
@@ -254,7 +254,7 @@ def analyze_meter_photo(
             "notes": RETAKE_KWH_MESSAGE,
         }
 
-    if not parsed["needsFallback"] and not parsed.get("lowerThanPrevious"):
+    if not parsed["needsFallback"] and not parsed.get("lowerThanPrevious") and not parsed.get("rejectedOutOfRange"):
         return {
             "provider": "rekognition",
             "bedrockFallbackUsed": False,

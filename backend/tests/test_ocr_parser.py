@@ -109,6 +109,18 @@ class OcrParserTests(unittest.TestCase):
         self.assertTrue(res["needsFallback"])
         self.assertTrue(res["screen"]["isKwhScreen"])
 
+    def test_scaled_lower_032937_against_3296_6_triggers_fallback_not_retake_kvah(self):
+        res = extract_candidate_reading(
+            [{"text": "032937", "confidence": 99.9}],
+            previous_reading=3296.6,
+        )
+        self.assertEqual(res["readingKwh"], 3293.7)
+        self.assertTrue(res["inferredDecimal"])
+        self.assertTrue(res["lowerThanPrevious"])
+        self.assertTrue(res["needsFallback"])
+        self.assertFalse(res["rejectedOutOfRange"])
+        self.assertNotIn("kVAh", res["errorMessage"])
+
     def test_rejects_over_50_units_even_high_confidence(self):
         high = extract_candidate_reading(
             [{"text": "kWh", "confidence": 99.0}, {"text": "4530", "confidence": 99.8}],

@@ -483,6 +483,68 @@ class ServiceFlowTests(unittest.TestCase):
                 parsed = json.loads(resp["body"])
                 self.assertEqual(parsed["readingKwh"], 3296.6)
                 self.assertTrue(parsed["unitUnconfirmed"])
+
+            # Next day glare/scratch: Rekognition misreads '03297.7' as '032937' against 3296.6 -> Bedrock corrects to 3297.7
+            handle_request(
+                "POST",
+                "/readings",
+                body={
+                    "userId": "u3293",
+                    "readingKwh": 3296.6,
+                    "timestamp": "2026-12-19T18:30:00Z",
+                },
+            )
+            with patch.dict(sys.modules, {"boto3": fake_boto3}), patch(
+                "lambdas.ocr_service._wait_for_s3_object", return_value=True
+            ), patch(
+                "lambdas.ocr_service._call_rekognition",
+                return_value=[{"text": "032937", "confidence": 99.9}],
+            ), patch(
+                "lambdas.ocr_service._call_bedrock_vision",
+                return_value={
+                    "screen_type": "cumulative_kwh",
+                    "unit_label": "kwh",
+                    "reading_kwh": 3297.7,
+                    "confidence": 94.0,
+                    "notes": "Read 03297.7 kWh despite scratch glare.",
+                },
+            ):
+                resp = api_lambda_handler(
+                    {
+                        "requestContext": {"http": {"method": "POST"}},
+                        "rawPath": "/api/analyze-meter",
+                        "body": json.dumps({"userId": "u3293", "s3Key": "meters/u3293/day2.jpg"}),
+                    },
+                    None,
+                )
+                self.assertEqual(resp["statusCode"], 200)
+                parsed = json.loads(resp["body"])
+                self.assertEqual(parsed["readingKwh"], 3297.7)
+                self.assertTrue(parsed["bedrockFallbackUsed"])
+                self.assertFalse(parsed["unitUnconfirmed"])
+
+            # If Bedrock also fails on '032937' against 3296.6, return honest lower-reading error (never kVAh retake)
+            with patch.dict(sys.modules, {"boto3": fake_boto3}), patch(
+                "lambdas.ocr_service._wait_for_s3_object", return_value=True
+            ), patch(
+                "lambdas.ocr_service._call_rekognition",
+                return_value=[{"text": "032937", "confidence": 99.9}],
+            ), patch(
+                "lambdas.ocr_service._call_bedrock_vision",
+                side_effect=RuntimeError("Bedrock access not enabled"),
+            ):
+                resp = api_lambda_handler(
+                    {
+                        "requestContext": {"http": {"method": "POST"}},
+                        "rawPath": "/api/analyze-meter",
+                        "body": json.dumps({"userId": "u3293", "s3Key": "meters/u3293/day2.jpg"}),
+                    },
+                    None,
+                )
+                self.assertEqual(resp["statusCode"], 400)
+                parsed = json.loads(resp["body"])
+                self.assertIn("lower than your last one (3296.6)", parsed["error"])
+                self.assertNotIn("kVAh", parsed["error"])
         finally:
             os.environ.pop("PHOTOS_BUCKET", None)
 
