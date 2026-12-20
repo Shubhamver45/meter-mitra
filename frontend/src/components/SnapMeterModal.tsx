@@ -249,14 +249,37 @@ export function SnapMeterModal({ meterId, open, previousReading, onClose, onSave
         </div>
 
         {needsUnitConfirmation && (
-          <label className="choice-tile" style={{ marginBottom: '0.9rem' }}>
-            <input
-              type="checkbox"
-              checked={unitConfirmed}
-              onChange={(e) => setUnitConfirmed(e.target.checked)}
-            />
-            <span>I checked my meter and it shows kWh</span>
-          </label>
+          <>
+            <div className="kwh-example-box">
+              <p className="hint" style={{ margin: 0, flex: 1 }}>
+                <strong>Look for the small kWh label next to the digits.</strong>
+              </p>
+              <svg
+                width="124"
+                height="42"
+                viewBox="0 0 124 42"
+                role="img"
+                aria-label="Example digital meter showing kWh next to the digits"
+              >
+                <rect x="1" y="1" width="122" height="40" rx="6" fill="#065f46" stroke="#047857" strokeWidth="1.5" />
+                <text x="12" y="28" fill="#d1fae5" fontFamily="monospace" fontSize="16" fontWeight="700">
+                  03297.7
+                </text>
+                <rect x="85" y="7" width="32" height="14" rx="3" fill="#fde68a" />
+                <text x="89" y="17" fill="#78350f" fontFamily="sans-serif" fontSize="9.5" fontWeight="700">
+                  kWh
+                </text>
+              </svg>
+            </div>
+            <label className="choice-tile" style={{ marginBottom: '0.9rem' }}>
+              <input
+                type="checkbox"
+                checked={unitConfirmed}
+                onChange={(e) => setUnitConfirmed(e.target.checked)}
+              />
+              <span>I checked my meter and it shows kWh</span>
+            </label>
+          </>
         )}
 
         {error && (

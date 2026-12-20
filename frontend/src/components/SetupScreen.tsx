@@ -1,12 +1,41 @@
 import { FormEvent, useState } from 'react';
 import { resetMeterData, submitSetup } from '../api';
-import type { DashboardResponse, UserProfile } from '../types';
+import type { DashboardResponse, MeterSummary, UserProfile } from '../types';
 
 interface Props {
   initialUser?: UserProfile;
+  existingMeters?: MeterSummary[];
   onComplete: (dashboard: DashboardResponse) => void;
   onReset: (dashboard: DashboardResponse) => void;
   onCancel?: () => void;
+}
+
+function normalizeLabel(label: string): string {
+  return label.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function nextSuggestedLabel(
+  baseLabel: string,
+  existingMeters: MeterSummary[] = [],
+  currentMeterId?: string,
+): string {
+  const otherLabels = new Map<string, string>();
+  for (const m of existingMeters) {
+    if (m.meterId !== currentMeterId && m.householdName) {
+      otherLabels.set(normalizeLabel(m.householdName), m.householdName.trim());
+    }
+  }
+  const normalizedBase = normalizeLabel(baseLabel);
+  if (!otherLabels.has(normalizedBase)) {
+    return baseLabel;
+  }
+  const canonical = otherLabels.get(normalizedBase) || baseLabel;
+  const stem = canonical.replace(/\s+\d+$/, '').trim() || canonical;
+  let idx = 2;
+  while (otherLabels.has(normalizeLabel(`${stem} ${idx}`))) {
+    idx += 1;
+  }
+  return `${stem} ${idx}`;
 }
 
 function getLocalIsoDate(): string {
@@ -17,7 +46,13 @@ function getLocalIsoDate(): string {
   return `${y}-${m}-${d}`;
 }
 
-export function SetupScreen({ initialUser, onComplete, onReset, onCancel }: Props) {
+export function SetupScreen({
+  initialUser,
+  existingMeters = [],
+  onComplete,
+  onReset,
+  onCancel,
+}: Props) {
   const today = getLocalIsoDate();
   const initialUtility: 'MSEDCL' | 'GOA_ED' =
     initialUser?.utility === 'GOA_ED' || initialUser?.connectionType === 'GOA_LTDS_II'
@@ -25,9 +60,11 @@ export function SetupScreen({ initialUser, onComplete, onReset, onCancel }: Prop
       : 'MSEDCL';
   const [utility, setUtility] = useState<'MSEDCL' | 'GOA_ED'>(initialUtility);
   const [purpose, setPurpose] = useState<'home' | 'office'>(initialUser?.purpose || 'home');
-  const [householdName, setHouseholdName] = useState(
-    initialUser?.householdName || (initialUser?.purpose === 'office' ? 'My Office' : 'My Home'),
-  );
+  const [householdName, setHouseholdName] = useState(() => {
+    if (initialUser?.householdName) return initialUser.householdName;
+    const base = initialUser?.purpose === 'office' ? 'My Office' : 'My Home';
+    return nextSuggestedLabel(base, existingMeters, initialUser?.meterId);
+  });
   const [baselineReading, setBaselineReading] = useState(
     initialUser ? String(initialUser.baselineReading) : '',
   );
@@ -67,10 +104,14 @@ export function SetupScreen({ initialUser, onComplete, onReset, onCancel }: Prop
     setPurpose(nextPurpose);
     if (!initialUser && utility === 'MSEDCL') {
       if (nextPurpose === 'office') {
-        if (householdName === 'My Home' || !householdName.trim()) setHouseholdName('My Office');
+        if (householdName.startsWith('My Home') || !householdName.trim()) {
+          setHouseholdName(nextSuggestedLabel('My Office', existingMeters));
+        }
         setConnectionType('COMMERCIAL_LT_II');
       } else {
-        if (householdName === 'My Office' || !householdName.trim()) setHouseholdName('My Home');
+        if (householdName.startsWith('My Office') || !householdName.trim()) {
+          setHouseholdName(nextSuggestedLabel('My Home', existingMeters));
+        }
         if (connectionType === 'COMMERCIAL_LT_II') setConnectionType('SINGLE_PHASE');
       }
     }
@@ -81,6 +122,21 @@ export function SetupScreen({ initialUser, onComplete, onReset, onCancel }: Prop
     const form = e.currentTarget;
     if (!form.checkValidity()) {
       form.reportValidity();
+      return;
+    }
+
+    const chosenLabel =
+      householdName.trim() || (purpose === 'office' ? 'My Office' : 'My Home');
+    const duplicate = existingMeters.some(
+      (m) =>
+        m.meterId !== initialUser?.meterId &&
+        normalizeLabel(m.householdName || '') === normalizeLabel(chosenLabel),
+    );
+    if (duplicate) {
+      const suggestion = nextSuggestedLabel(chosenLabel, existingMeters, initialUser?.meterId);
+      setError(
+        `You already have a meter named "${chosenLabel}". Use a different label (for example, "${suggestion}").`,
+      );
       return;
     }
 

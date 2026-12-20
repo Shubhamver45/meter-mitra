@@ -52,9 +52,26 @@ export function AuthScreen({ onAuthenticated, onTryDemo, demoLoading }: Props) {
       <h2 id="auth-heading">
         {mode === 'login' ? 'Sign In to Your Meters' : 'Create Your Meter Mitra Account'}
       </h2>
-      <p className="hint" style={{ marginTop: 0 }}>
-        Track separate electricity meters for your Home, Office, or Shop from any device.
+      <p className="auth-steps">
+        <span>1. Snap your meter&apos;s kWh screen</span>{' '}
+        <span>2. We forecast your month</span>{' '}
+        <span>3. Get a warning before the slab</span>
       </p>
+
+      <div style={{ marginBottom: '1rem' }}>
+        <button
+          type="button"
+          className="btn btn-primary btn-hero btn-full"
+          disabled={submitting || demoLoading}
+          onClick={onTryDemo}
+        >
+          {demoLoading ? 'Loading sample...' : 'Try demo'}
+        </button>
+      </div>
+
+      <div className="auth-divider">
+        <span>or sign in with your account</span>
+      </div>
 
       <div className="auth-tabs" role="tablist" aria-label="Account mode">
         <button
@@ -157,7 +174,7 @@ export function AuthScreen({ onAuthenticated, onTryDemo, demoLoading }: Props) {
           </div>
         )}
 
-        <button type="submit" className="btn btn-primary btn-full" disabled={submitting || demoLoading}>
+        <button type="submit" className="btn btn-secondary btn-full" disabled={submitting || demoLoading}>
           {submitting
             ? 'Please wait...'
             : mode === 'register'
@@ -165,17 +182,6 @@ export function AuthScreen({ onAuthenticated, onTryDemo, demoLoading }: Props) {
               : 'Sign In'}
         </button>
       </form>
-
-      <div style={{ marginTop: '0.85rem', paddingTop: '0.85rem', borderTop: '1px solid var(--border)' }}>
-        <button
-          type="button"
-          className="btn btn-secondary btn-full"
-          disabled={submitting || demoLoading}
-          onClick={onTryDemo}
-        >
-          {demoLoading ? 'Loading sample...' : 'Try demo'}
-        </button>
-      </div>
     </section>
   );
 }

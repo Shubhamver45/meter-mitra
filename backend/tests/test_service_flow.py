@@ -69,6 +69,114 @@ class ServiceFlowTests(unittest.TestCase):
         self.assertTrue(verify_pin("4321", acct["salt"], acct["pinHash"]))
         self.assertFalse(verify_pin("9999", acct["salt"], acct["pinHash"]))
 
+    def test_blocks_duplicate_meter_label_within_account_and_suggests_suffix(self):
+        st1, reg_a = handle_request(
+            "POST",
+            "/auth/register",
+            body={"identifier": "9123456789", "pin": "1234", "displayName": "User A"},
+        )
+        self.assertEqual(st1, 200)
+        headers_a = {"Authorization": f"Bearer {reg_a['token']}"}
+
+        st2, reg_b = handle_request(
+            "POST",
+            "/auth/register",
+            body={"identifier": "9223456789", "pin": "1234", "displayName": "User B"},
+        )
+        self.assertEqual(st2, 200)
+        headers_b = {"Authorization": f"Bearer {reg_b['token']}"}
+
+        start_date = (datetime.now(timezone.utc) - timedelta(days=5)).strftime("%Y-%m-%d")
+
+        # First meter labeled "My Home" succeeds
+        st_first, first = handle_request(
+            "POST",
+            "/setup",
+            headers=headers_a,
+            body={
+                "purpose": "home",
+                "householdName": "My Home",
+                "baselineReading": 3000.0,
+                "baselineDate": start_date,
+            },
+        )
+        self.assertEqual(st_first, 200)
+        first_id = first["user"]["meterId"]
+
+        # Duplicate label on same account (case/whitespace-insensitive) is blocked with "My Home 2" suggestion
+        st_dup, dup = handle_request(
+            "POST",
+            "/setup",
+            headers=headers_a,
+            body={
+                "purpose": "home",
+                "householdName": "  my home ",
+                "baselineReading": 4000.0,
+                "baselineDate": start_date,
+            },
+        )
+        self.assertEqual(st_dup, 400)
+        self.assertEqual(dup["suggestedLabel"], "My Home 2")
+        self.assertIn("My Home 2", dup["error"])
+
+        # Editing the same existing meter keeping its own label is still allowed
+        st_edit, _ = handle_request(
+            "POST",
+            "/setup",
+            headers=headers_a,
+            body={
+                "meterId": first_id,
+                "purpose": "home",
+                "householdName": "My Home",
+                "baselineReading": 3000.0,
+                "baselineDate": start_date,
+                "email": "edited@example.com",
+            },
+        )
+        self.assertEqual(st_edit, 200)
+
+        # Adding "My Home 2" succeeds, and a third "My Home" suggests "My Home 3"
+        st_second, _ = handle_request(
+            "POST",
+            "/setup",
+            headers=headers_a,
+            body={
+                "purpose": "home",
+                "householdName": "My Home 2",
+                "baselineReading": 4000.0,
+                "baselineDate": start_date,
+            },
+        )
+        self.assertEqual(st_second, 200)
+
+        st_dup3, dup3 = handle_request(
+            "POST",
+            "/setup",
+            headers=headers_a,
+            body={
+                "purpose": "home",
+                "householdName": "My Home",
+                "baselineReading": 5000.0,
+                "baselineDate": start_date,
+            },
+        )
+        self.assertEqual(st_dup3, 400)
+        self.assertEqual(dup3["suggestedLabel"], "My Home 3")
+
+        # Another account can still create its own "My Home"
+        st_b, _ = handle_request(
+            "POST",
+            "/setup",
+            headers=headers_b,
+            body={
+                "purpose": "home",
+                "householdName": "My Home",
+                "baselineReading": 2100.0,
+                "baselineDate": start_date,
+            },
+        )
+        self.assertEqual(st_b, 200)
+
     def test_multi_user_and_home_plus_office_meters_isolated(self):
         # Register User A (Shubham) and User B (Priya)
         st, reg_a = handle_request(

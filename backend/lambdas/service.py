@@ -465,6 +465,27 @@ def handle_request(
             requested_mid = body.get("meterId")
             meter_id = str(requested_mid).strip() if requested_mid else _slugify_meter_id(label)
             user_id = f"{account['accountId']}::{meter_id}"
+            normalized_label = " ".join(label.lower().split())
+            account_meters = _list_account_meters(store, account["accountId"])
+            existing_labels = {
+                " ".join(str(m.get("householdName") or "").lower().split()): str(
+                    m.get("householdName") or label
+                ).strip()
+                for m in account_meters
+                if (m.get("meterId") or m["userId"].split("::", 1)[-1]) != meter_id
+            }
+            if normalized_label in existing_labels:
+                matched_label = existing_labels[normalized_label] or label
+                base_label = re.sub(r"\s+\d+$", "", matched_label).strip() or matched_label
+                idx = 2
+                suggestion = f"{base_label} {idx}"
+                while " ".join(suggestion.lower().split()) in existing_labels:
+                    idx += 1
+                    suggestion = f"{base_label} {idx}"
+                return 400, {
+                    "error": f'You already have a meter named "{label}". Use a different label (for example, "{suggestion}").',
+                    "suggestedLabel": suggestion,
+                }
 
         if not user_id:
             return 400, {"error": "Missing meter or user identifier."}

@@ -107,6 +107,54 @@ body {
   margin-bottom: 1rem;
 }
 
+.auth-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.85rem;
+  margin: 0.25rem 0 1rem;
+  padding: 0.65rem 0.8rem;
+  border-radius: 12px;
+  background: var(--primary-soft);
+  color: var(--primary-dark);
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.auth-divider {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin: 0 0 0.85rem;
+  color: var(--ink-muted);
+  font-size: 0.82rem;
+}
+
+.auth-divider::before,
+.auth-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+.btn-hero {
+  min-height: 56px;
+  font-size: 1.08rem;
+  font-weight: 700;
+}
+
+.kwh-example-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.65rem 0.8rem;
+  border-radius: 12px;
+  background: var(--surface-muted);
+  border: 1px dashed var(--border);
+  margin-bottom: 0.65rem;
+}
+
 .card {
   background: var(--surface);
   border: 1px solid var(--border);

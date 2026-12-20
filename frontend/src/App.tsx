@@ -221,6 +221,7 @@ export default function App() {
         ) : showSetup ? (
           <SetupScreen
             initialUser={setupMode === 'edit' ? dashboard?.user : undefined}
+            existingMeters={meters}
             onComplete={applyDashboardUpdate}
             onReset={applyDashboardUpdate}
             onCancel={dashboard?.setupComplete ? () => setSetupMode('none') : undefined}
