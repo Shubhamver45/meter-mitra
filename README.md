@@ -1,81 +1,72 @@
-# Meter Mitra — Catch Winter Bill Shocks Before the Bill Arrives
+# Meter Mitra — Catch Your Electricity Slab Before the Bill Arrives
 
-**Theme: Build for Winter, Run It on AWS**
+**Live App:** [https://meter-mitra.amplify.app](https://meter-mitra.amplify.app)
 
-Every winter morning in Maharashtra, geysers, immersion rods, and room heaters quietly push households across MSEDCL's **100-unit tariff slab**—where the marginal rate jumps from **₹5.56/unit to ₹12.40/unit** (plus 16% electricity duty, over **2.2×** per extra unit). Families only discover the shock when the bill arrives weeks later.
+## The Problem
 
-**Meter Mitra** is built for the *"before the bill"* moment:
-1. **30-Second Setup:** Enter your last paper bill's meter reading, reading date, and connection phase.
-2. **Snap & Read (The Hard Part):** Upload a phone photo of the digital meter. The frontend shrinks wide photos to `1600px` JPEG, uploads to S3 via a presigned URL, verifies upload arrival (`head_object` retries), runs **Amazon Rekognition `DetectText`**, and falls back to **Amazon Bedrock Vision** (`converse`) when meter-box glare lowers confidence. Rejects non-kWh cycling screens (`kVAh`, `kW`, `MD`, `PF`, date/time like `15.12` or `12 12 26`) and enforces sanity checks (`< last reading`, `> 50 units/day`).
-3. **Honest Forecast:** Waits until at least two readings are `>= 20 hours` apart, then projects month-end units using recency-weighted daily consumption (`recent units/day × days left + units used`).
-4. **MSEDCL Dynamic Tariffs:** Calculates estimated bills using **MERC Case No. 75 of 2025** telescopic slabs, pro-rata `cycleDays / 30` scaling, fixed charges, wheeling (`₹1.60/kWh`), FAC, and `16%` duty stored in **DynamoDB** (never hardcoded).
-5. **"What to Cut" in Plain Language:** Converts excess units into concrete daily habits for ticked appliances (e.g., *"Cut geyser use by about 45 min/day"*) with Marathi translations.
-6. **Daily Reminders & Alerts:** **EventBridge** daily rule (8:00 PM IST) recalculates projections and sends **Amazon SNS** email warnings in English + Marathi *(avoiding India SMS TRAI DLT delays)*.
+In Maharashtra, every unit above 100 kWh a month costs far more under telescopic residential slabs, and families only find out when the paper bill arrives weeks later. Paper bills are hard to interpret mid-cycle and digital meters cycle through multiple screens, making it difficult to tell how fast consumption is growing until the slab has already been crossed.
 
----
+## What It Does
 
-## AWS Architecture (`ap-south-1` Mumbai)
+The user snaps a photo of their digital electricity meter every day or two. Meter Mitra reads the kWh digits, rejects wrong cycling screens (date/time, `kVAh`, `kW`, `MD`, `PF`, voltage, current, frequency) and impossible reading jumps, and waits until two readings are at least 20 hours apart before projecting month-end units and estimating the bill. If the pace is heading over a slab, it warns early and converts the excess units into plain daily actions (for example, *"Cut geyser use by about 55 min/day"*) in English and Marathi. Daily 8:00 PM IST reminders keep readings coming, one sign-in supports multiple meters (`Home` and `Office`), and a read-only demo account lets anyone explore the full flow without a meter.
 
-```text
-Mobile PWA (Amplify Hosting)
-  ├── PUT resized 1600px JPEG ──▶ Amazon S3 (Presigned URL, private, 30d expiry)
-  └── REST/JSON ──▶ API Gateway HTTP API ──▶ Python 3.12 Lambda
-                                               ├── Amazon Rekognition DetectText
-                                               ├── Amazon Bedrock Vision (glare fallback)
-                                               ├── Amazon DynamoDB (Users, Readings, Tariffs)
-                                               └── Amazon SNS (Email alerts)
+## Try Demo (No Account or Meter Required)
 
-EventBridge Rule (Daily 8:00 PM IST) ──▶ Daily Scheduler Lambda ──▶ DynamoDB + SNS
-```
+1. Open [https://meter-mitra.amplify.app](https://meter-mitra.amplify.app).
+2. On the sign-in screen, click **Try demo**.
+3. This opens a read-only sample household (`demo-home`, isolated from real accounts) preloaded with 6 meter readings over 12 days, a winter forecast crossing the 100-unit slab, the itemized bill estimate, English + Marathi **What to Cut** suggestions, and the daily alert preview.
+4. To test with your own meter, click **Sign In / Create Account**, register with a phone number or email + 4–6 digit PIN, enter your last bill's reading and date, and snap the meter's `kWh` screen.
 
-- **Infrastructure as Code:** [meter-mitra-stack.ts](infra/lib/meter-mitra-stack.ts) (AWS CDK)
-- **Amplify Hosting Config:** [amplify.yml](amplify.yml)
+## AWS Architecture (`ap-south-1`)
 
----
+- **AWS Amplify Hosting:** Hosts the mobile-first React/Vite PWA from GitHub `main` ([amplify.yml](amplify.yml)).
+- **Amazon API Gateway (HTTP API) + AWS Lambda (Python 3.12):** Powers account auth, multi-meter CRUD, OCR validation, 20-hour recency-weighted forecasting, dynamic tariff calculations, and daily alert checks.
+- **Amazon S3:** Stores meter photos uploaded via short-lived presigned URLs from the browser (resized to 1600px JPEG client-side).
+- **Amazon Rekognition (`DetectText`):** Extracts meter digits and checks nearby unit labels (`kWh` vs `kVAh`/`kW`/`MD`/`PF`).
+- **Amazon Bedrock (Designed Fallback):** An Amazon Bedrock Vision fallback (`converse`) is implemented in code, though Bedrock model access is disabled on the deployment AWS account so uncertain or unconfirmed reads are presented to the user for confirmation.
+- **Amazon DynamoDB:** Stores accounts, meter setups, meter readings, and utility tariff tables (`Users`, `Readings`, `Tariffs`) so tariffs live as data rather than hardcoded constants.
+- **Amazon EventBridge + Amazon SNS:** Schedules daily 8:00 PM IST checks via `DailySchedulerLambda` and publishes per-user email notifications filtered by subscriber address (email used instead of India SMS, which requires TRAI DLT registration).
+- **Amazon CloudWatch:** Collects Lambda execution logs and structured diagnostic errors.
+- **AWS CDK:** Defines and deploys the backend stack ([infra/lib/meter-mitra-stack.ts](infra/lib/meter-mitra-stack.ts)).
 
-## Run Locally (Zero AWS Credentials Needed)
+## How to Run
 
-### 1. Run Test Suite (32 Unit & Integration Tests)
-```bash
-python3 -m unittest discover -s backend/tests -v
-```
+### Run Locally (No AWS Credentials Needed)
 
-### 2. Start Local API + Frontend
-```bash
-./scripts/dev.sh
-```
-Open `http://127.0.0.1:5173`. Click **Load Demo** to preview the winter Pune household (`Kulkarni Family (Pune · Winter)`, geyser main load), or use **30-Second Bill Setup** and test the **Clear kWh / Glare (Bedrock) / Wrong Screen** OCR flows.
-
-To run the local frontend against the deployed AWS API:
-```bash
-./scripts/dev.sh aws
-```
-
----
-
-## Deploy / Update on AWS (`ap-south-1`)
-
-1. Authenticate your AWS CLI session:
+1. Run the backend test suite (37 unit & integration tests with mocked AWS clients):
    ```bash
-   aws login
+   python3 -m unittest discover -s backend/tests -v
    ```
-2. Deploy the CDK stack (API Gateway, S3, DynamoDB, Lambdas, EventBridge, SNS):
+2. Start both the local Python API server (`http://127.0.0.1:8000`) and Vite frontend (`http://127.0.0.1:5173`):
+   ```bash
+   ./scripts/dev.sh
+   ```
+3. Or run only the local frontend pointed at the deployed AWS API:
+   ```bash
+   ./scripts/dev.sh aws
+   ```
+
+### Deploy Backend with AWS CDK
+
+1. Authenticate with the AWS CLI, install CDK dependencies, and deploy:
    ```bash
    cd infra
    npm install
    npx cdk deploy
    ```
-3. Seed the DynamoDB `Tariffs` table (set `--fac` from your latest `mahadiscom.in` circular):
+2. Seed the DynamoDB `Tariffs` table using the stack output table names:
    ```bash
    TARIFFS_TABLE=<TariffsTableName> USERS_TABLE=<UsersTableName> READINGS_TABLE=<ReadingsTableName> \
    python3 backend/seed_tariffs.py --fac 0.0
    ```
-4. Deploy `frontend/` via **AWS Amplify Hosting** using [amplify.yml](amplify.yml) and set environment variable `VITE_API_BASE_URL=<ApiEndpoint>`.
 
----
+## Known Limits
 
-## Demo Video Checklist (Under 3 Minutes)
-1. **Winter Hook (15s):** Show a Pune winter morning geyser routine and how families only notice the 100-unit slab jump when the bill arrives.
-2. **Setup → Snap → Guardrails (60s):** Show 30-second setup, snapping a meter on a `kW`/date screen (rejected), snapping a glare photo (Bedrock fallback recovers digits), and user confirmation.
-3. **Forecast & "What to Cut" (45s):** Show the projected units crossing the `100 u slab` marker, ticking **Geyser**, and getting *"Cut geyser use by about 45 min/day"* + estimated rupee savings.
-4. **AWS Architecture & Daily Alert (20s):** Show the `ap-south-1` serverless pipeline (Amplify, API Gateway, Lambda, S3, Rekognition, Bedrock, DynamoDB, EventBridge, SNS) and the English + Marathi alert.
+- **Bedrock Vision fallback is inactive on the live account:** The `converse` vision fallback is implemented in [`backend/lambdas/ocr_service.py`](backend/lambdas/ocr_service.py), but Bedrock model access is disabled on the live AWS account (`Error 002`), so uncertain glare photos fall back to the user confirming or editing Rekognition's reading in the modal.
+- **Display glare & faint decimal dots:** Heavy plastic cover glare or scratches on 5+1 LCDs can still misread a digit or hide the `kWh` label, requiring the user to tick the `kWh` confirmation checkbox or correct the digit before saving.
+- **Tariff scope:** Built and verified for MSEDCL residential (`LT-I`) and commercial (`LT-II`) slabs; Goa Electricity Department (`LTDS-II`) is included as data in DynamoDB as an approximate second-utility example rather than a complete state billing engine.
+- **Daily email alerts:** SNS email subscribers must click the AWS confirmation link before scheduled alerts arrive, and live email delivery depends on subscriber confirmation.
+
+## Transparency Note
+
+The core prototype idea was sketched prior to the hackathon start (visible in the early git history). During the event, I built multi-user account sign-in with salted PIN hashing, per-account multiple meters (`Home` and `Office`), the read-only `demo-home` mode, relaxed `kWh` unit confirmation, OCR decimal/scratched-digit recovery, the Goa utility tariff table, and the live AWS CDK + Amplify deployment.
