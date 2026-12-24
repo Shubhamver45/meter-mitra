@@ -210,9 +210,11 @@ export function SnapMeterModal({ meterId, open, previousReading, onClose, onSave
             )}
           </div>
           <p style={{ margin: '0.35rem 0 0' }}>
-            {needsUnitConfirmation
-              ? "We couldn't see the unit label. Check that your meter shows kWh, then confirm"
-              : analysis.screen.message}
+            {analysis.lowConfidence || analysis.screen.screenType === 'low_confidence'
+              ? analysis.screen.message
+              : needsUnitConfirmation
+                ? "We couldn't see the unit label. Check that your meter shows kWh, then confirm"
+                : analysis.screen.message}
           </p>
           {analysis.notes &&
             analysis.notes !== analysis.screen.message &&

@@ -674,7 +674,7 @@ def handle_request(
             s3_key=s3_key,
             previous_reading=prev_reading,
         )
-        if ocr_result.get("cloudOcrUnavailable"):
+        if ocr_result.get("cloudOcrUnavailable") or ocr_result.get("lowConfidence"):
             return 200, {
                 **ocr_result,
                 "previousReading": prev_reading,
@@ -769,6 +769,19 @@ def handle_request(
             "unitUnconfirmedConfirmed": bool(body.get("unitUnconfirmedConfirmed", False)),
         }
         store.add_reading(entry)
+        meters = _list_account_meters(store, account["accountId"]) if account else []
+        return 200, _compute_dashboard(user_id, account=account, meters=meters)
+
+    if method == "POST" and clean_path == "/readings/delete":
+        user = store.get_user(user_id) if user_id else None
+        if not user:
+            return 404, {"error": "Complete meter setup first."}
+        reading_id = str(body.get("readingId") or "").strip()
+        if not reading_id:
+            return 400, {"error": "readingId is required."}
+        deleted = store.delete_reading(user_id, reading_id)
+        if not deleted:
+            return 404, {"error": "Reading not found."}
         meters = _list_account_meters(store, account["accountId"]) if account else []
         return 200, _compute_dashboard(user_id, account=account, meters=meters)
 

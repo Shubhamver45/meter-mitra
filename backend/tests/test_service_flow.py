@@ -803,6 +803,138 @@ class ServiceFlowTests(unittest.TestCase):
         self.assertAlmostEqual(dash["slabRisk"]["projectedBill"]["totalEstimatedBill"], 163.23, places=2)
         self.assertAlmostEqual(dash["slabRisk"]["projectedBill"]["payableBill"], 163.00, places=2)
 
+    def test_low_confidence_ocr_without_bedrock_requires_manual_entry(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        handle_request(
+            "POST",
+            "/setup",
+            body={
+                "userId": "u3303",
+                "householdName": "My Home",
+                "baselineReading": 3288.0,
+                "baselineDate": "2026-12-18",
+            },
+        )
+        handle_request(
+            "POST",
+            "/readings",
+            body={
+                "userId": "u3303",
+                "readingKwh": 3303.3,
+                "timestamp": "2026-12-21T08:50:08Z",
+            },
+        )
+
+        os.environ["PHOTOS_BUCKET"] = "meter-mitra-test-bucket"
+        try:
+            fake_s3 = SimpleNamespace(
+                get_object=lambda **_: {"Body": SimpleNamespace(read=lambda: b"\xff\xd8\xff\xe0fakejpeg")},
+            )
+            fake_boto3 = SimpleNamespace(client=lambda name, **_: fake_s3)
+
+            with patch.dict(sys.modules, {"boto3": fake_boto3}), patch(
+                "lambdas.ocr_service._wait_for_s3_object", return_value=True
+            ), patch(
+                "lambdas.ocr_service._call_rekognition",
+                return_value=[{"text": "3349", "confidence": 19.8}],
+            ), patch(
+                "lambdas.ocr_service._call_bedrock_vision",
+                side_effect=RuntimeError("Error 002, account disabled"),
+            ):
+                resp = api_lambda_handler(
+                    {
+                        "requestContext": {"http": {"method": "POST"}},
+                        "rawPath": "/api/analyze-meter",
+                        "body": json.dumps({"userId": "u3303", "s3Key": "meters/u3303/blurry.jpg"}),
+                    },
+                    None,
+                )
+                self.assertEqual(resp["statusCode"], 200)
+                parsed = json.loads(resp["body"])
+                self.assertTrue(parsed["lowConfidence"])
+                self.assertTrue(parsed["unitUnconfirmed"])
+                self.assertIsNone(parsed["readingKwh"])
+                self.assertEqual(parsed["provider"], "manual")
+        finally:
+            os.environ.pop("PHOTOS_BUCKET", None)
+
+    def test_delete_reading_recalculates_forecast(self):
+        st, reg = handle_request(
+            "POST",
+            "/auth/register",
+            body={"identifier": "del@example.com", "pin": "1234", "displayName": "Delete Test"},
+        )
+        self.assertEqual(st, 200)
+        headers = {"Authorization": f"Bearer {reg['token']}"}
+
+        st, setup_res = handle_request(
+            "POST",
+            "/setup",
+            headers=headers,
+            body={
+                "householdName": "My Home",
+                "baselineReading": 3288.0,
+                "baselineDate": "2026-12-18",
+            },
+        )
+        self.assertEqual(st, 200)
+        meter_id = setup_res["user"]["meterId"]
+
+        handle_request(
+            "POST",
+            "/readings",
+            headers=headers,
+            body={
+                "meterId": meter_id,
+                "readingKwh": 3293.0,
+                "timestamp": "2026-12-19T07:43:27Z",
+            },
+        )
+        handle_request(
+            "POST",
+            "/readings",
+            headers=headers,
+            body={
+                "meterId": meter_id,
+                "readingKwh": 3303.3,
+                "timestamp": "2026-12-21T08:50:08Z",
+            },
+        )
+        st, bad_dash = handle_request(
+            "POST",
+            "/readings",
+            headers=headers,
+            body={
+                "meterId": meter_id,
+                "readingKwh": 3349.0,
+                "timestamp": "2026-12-23T13:41:30Z",
+            },
+        )
+        self.assertEqual(st, 200)
+        bad_id = bad_dash["readings"][-1]["readingId"]
+        self.assertEqual(len(bad_dash["readings"]), 3)
+
+        st, cleaned = handle_request(
+            "POST",
+            "/readings/delete",
+            headers=headers,
+            body={"meterId": meter_id, "readingId": bad_id},
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(len(cleaned["readings"]), 2)
+        self.assertEqual(cleaned["forecast"]["latestReading"], 3303.3)
+        self.assertLess(cleaned["forecast"]["weightedDailyUnits"], bad_dash["forecast"]["weightedDailyUnits"])
+
+        st_missing, _ = handle_request(
+            "POST",
+            "/readings/delete",
+            headers=headers,
+            body={"meterId": meter_id, "readingId": "nonexistent"},
+        )
+        self.assertEqual(st_missing, 404)
+
 
 if __name__ == "__main__":
     unittest.main()

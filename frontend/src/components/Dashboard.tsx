@@ -1,7 +1,9 @@
+import { useState } from 'react';
 import type { DashboardResponse } from '../types';
 
 interface Props {
   data: DashboardResponse;
+  onDeleteReading?: (readingId: string) => Promise<void> | void;
 }
 
 function formatOcrProvider(provider: string): string {
@@ -10,19 +12,16 @@ function formatOcrProvider(provider: string): string {
   return provider;
 }
 
-export function Dashboard({ data }: Props) {
+export function Dashboard({ data, onDeleteReading }: Props) {
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const forecast = data.forecast!;
   const risk = data.slabRisk!;
   const bill = risk.projectedBill;
   const targetLimit = risk.targetSlabLimit;
   const readings = data.readings || [];
 
-  const slabMarkerUnits =
-    data.user?.connectionType === 'COMMERCIAL_LT_II'
-      ? 200
-      : data.user?.connectionType === 'GOA_LTDS_II'
-        ? 23
-        : 100;
+  const slabMarkerUnits = Math.round(targetLimit);
   const maxBar = Math.max(forecast.projectedUnits, slabMarkerUnits, 1);
   const usedPct = Math.min(100, (forecast.unitsUsedSoFar / maxBar) * 100);
   const projDelta = Math.max(0, forecast.projectedUnits - forecast.unitsUsedSoFar);
@@ -281,7 +280,48 @@ export function Dashboard({ data }: Props) {
                   {r.userEdited ? ' (edited)' : ''}
                 </span>
               </span>
-              <strong>{r.readingKwh} kWh</strong>
+              <span className="reading-row-actions">
+                <strong>{r.readingKwh} kWh</strong>
+                {onDeleteReading && (
+                  confirmDeleteId === r.readingId ? (
+                    <>
+                      <button
+                        type="button"
+                        className="btn-link-danger"
+                        disabled={deletingId === r.readingId}
+                        onClick={async () => {
+                          setDeletingId(r.readingId);
+                          try {
+                            await onDeleteReading(r.readingId);
+                          } finally {
+                            setDeletingId(null);
+                            setConfirmDeleteId(null);
+                          }
+                        }}
+                      >
+                        {deletingId === r.readingId ? 'Removing...' : 'Confirm'}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-link-muted"
+                        disabled={deletingId === r.readingId}
+                        onClick={() => setConfirmDeleteId(null)}
+                      >
+                        Cancel
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn-link-muted"
+                      aria-label={`Remove reading ${r.readingKwh} kWh`}
+                      onClick={() => setConfirmDeleteId(r.readingId)}
+                    >
+                      Remove
+                    </button>
+                  )
+                )}
+              </span>
             </li>
           ))}
         </ul>

@@ -284,6 +284,29 @@ def analyze_meter_photo(
         logger.warning("Bedrock fallback failed for s3://%s/%s: %s", bucket, s3_key, exc)
         # If Rekognition already found a valid in-range candidate without a unit label, return it as unconfirmed.
         if parsed.get("readingKwh") is not None and not parsed.get("lowerThanPrevious"):
+            conf = float(parsed.get("confidence") or 0.0)
+            if conf < 50.0:
+                low_conf_msg = (
+                    f"Photo was too blurry or glare-heavy to trust the digits ({round(conf)}% confidence). "
+                    "Check your meter photo and type the kWh reading manually."
+                )
+                return {
+                    "provider": "manual",
+                    "bedrockFallbackUsed": False,
+                    "unitUnconfirmed": True,
+                    "lowConfidence": True,
+                    "readingKwh": None,
+                    "confidence": conf,
+                    "screen": {
+                        **parsed["screen"],
+                        "screenType": "low_confidence",
+                        "isKwhScreen": True,
+                        "unitUnconfirmed": True,
+                        "message": low_conf_msg,
+                    },
+                    "rawLines": parsed["rawLines"],
+                    "notes": low_conf_msg,
+                }
             return {
                 "provider": "rekognition",
                 "bedrockFallbackUsed": False,

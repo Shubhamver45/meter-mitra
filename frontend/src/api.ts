@@ -271,6 +271,16 @@ export function confirmMeterReading(
   });
 }
 
+export function deleteMeterReading(
+  meterId: string,
+  readingId: string,
+): Promise<DashboardResponse> {
+  return requestJson<DashboardResponse>('/readings/delete', {
+    method: 'POST',
+    body: JSON.stringify({ meterId, readingId }),
+  });
+}
+
 export function sendTestAlert(
   meterId: string,
   email?: string,

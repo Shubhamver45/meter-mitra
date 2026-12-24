@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   AuthError,
+  deleteMeterReading,
   fetchDashboard,
   fetchDemoDashboard,
   getStoredMeterId,
@@ -95,6 +96,17 @@ export default function App() {
     setActiveMeterId(nextMid);
     setStoredMeterId(nextMid);
     setSetupMode('none');
+  }
+
+  async function handleDeleteReading(readingId: string) {
+    if (!currentMeterId) return;
+    setError(null);
+    try {
+      const updated = await deleteMeterReading(currentMeterId, readingId);
+      applyDashboardUpdate(updated);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not remove reading.');
+    }
   }
 
   const isDemoMode = !token && demoDashboard !== null;
@@ -228,7 +240,7 @@ export default function App() {
           />
         ) : dashboard && currentMeterId ? (
           <>
-            <Dashboard data={dashboard} />
+            <Dashboard data={dashboard} onDeleteReading={handleDeleteReading} />
             <WhatToCut userId={currentMeterId} data={dashboard} onUpdated={applyDashboardUpdate} />
             <AlertPreview userId={currentMeterId} data={dashboard} />
           </>

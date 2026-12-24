@@ -165,6 +165,7 @@ export interface AnalyzeMeterResponse {
   provider: 'rekognition' | 'bedrock_vision' | 'manual';
   bedrockFallbackUsed: boolean;
   unitUnconfirmed?: boolean;
+  lowConfidence?: boolean;
   cloudOcrUnavailable?: boolean;
   uploadFailed?: boolean;
   readingKwh: number | null;

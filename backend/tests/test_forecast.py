@@ -78,6 +78,25 @@ class ForecastTests(unittest.TestCase):
         self.assertTrue(result["forecastReady"])
         self.assertEqual(result["forecastMessage"], "")
 
+    def test_skipped_day_interval_does_not_over_amplify_weight(self):
+        # Baseline + 3 normal intervals (~4-5 u/day) then a skipped-day interval (2.2 days @ 12 u/day).
+        # With capped 1.0x duration scaling, weightedDailyUnits stays under 8.5 u/day instead of spiking.
+        result = forecast_cycle(
+            baseline_reading=3288.0,
+            baseline_date="2026-12-18",
+            readings=[
+                {"readingKwh": 3293.0, "timestamp": "2026-12-19T07:43:27Z"},
+                {"readingKwh": 3296.6, "timestamp": "2026-12-19T19:28:38Z"},
+                {"readingKwh": 3297.7, "timestamp": "2026-12-20T04:00:34Z"},
+                {"readingKwh": 3303.3, "timestamp": "2026-12-21T08:50:08Z"},
+                {"readingKwh": 3329.7, "timestamp": "2026-12-23T13:41:30Z"},
+            ],
+            cycle_days=30,
+            now_iso="2026-12-23T13:41:30Z",
+        )
+        self.assertTrue(result["forecastReady"])
+        self.assertLess(result["weightedDailyUnits"], 8.5)
+
 
 if __name__ == "__main__":
     unittest.main()

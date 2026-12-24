@@ -109,6 +109,16 @@ class LocalJsonStore:
         data.get("readings", {}).pop(user_id, None)
         self._write(data)
 
+    def delete_reading(self, user_id: str, reading_id: str) -> bool:
+        data = self._read()
+        items = data.get("readings", {}).get(user_id, [])
+        remaining = [item for item in items if item.get("readingId") != reading_id]
+        if len(remaining) == len(items):
+            return False
+        data["readings"][user_id] = remaining
+        self._write(data)
+        return True
+
     def get_tariff(self, connection_type: str = "SINGLE_PHASE") -> Dict[str, Any]:
         conn = (connection_type or "SINGLE_PHASE").upper()
         key = get_default_tariff(conn)["tariffId"]
@@ -217,6 +227,16 @@ class DynamoStore:
         with self.readings_table.batch_writer() as batch:
             for item in items:
                 batch.delete_item(Key={"userId": user_id, "timestamp": item["timestamp"]})
+
+    def delete_reading(self, user_id: str, reading_id: str) -> bool:
+        items = self.list_readings(user_id)
+        for item in items:
+            if item.get("readingId") == reading_id:
+                self.readings_table.delete_item(
+                    Key={"userId": user_id, "timestamp": item["timestamp"]}
+                )
+                return True
+        return False
 
     def get_tariff(self, connection_type: str = "SINGLE_PHASE") -> Dict[str, Any]:
         from boto3.dynamodb.conditions import Key  # type: ignore

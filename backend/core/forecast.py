@@ -78,11 +78,12 @@ def forecast_cycle(
             anchor = point
 
     if has_enough_readings and intervals:
-        # Linear recency weights (1, 2, ..., n) scaled slightly by interval duration.
+        # Linear recency weights (1, 2, ..., n); short <1d intervals get slightly less weight,
+        # while multi-day skipped gaps stay capped at 1.0x so one gap cannot dominate the rate.
         weighted_sum = 0.0
         total_weight = 0.0
         for idx, iv in enumerate(intervals, start=1):
-            weight = float(idx) * min(3.0, max(0.5, iv["days"]))
+            weight = float(idx) * min(1.0, max(0.5, iv["days"]))
             weighted_sum += iv["rate"] * weight
             total_weight += weight
         weighted_daily_rate = weighted_sum / total_weight if total_weight > 0 else 0.0

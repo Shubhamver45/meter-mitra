@@ -613,9 +613,35 @@ dialog::backdrop {
 .reading-history li {
   display: flex;
   justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
   padding: 0.5rem 0;
   border-bottom: 1px solid var(--border);
   font-size: 0.88rem;
+}
+
+.reading-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.btn-link-muted,
+.btn-link-danger {
+  background: none;
+  border: none;
+  padding: 0.15rem 0.25rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.btn-link-muted {
+  color: var(--muted);
+}
+
+.btn-link-danger {
+  color: var(--danger);
 }
 
 .alert-box {
