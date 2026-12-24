@@ -670,9 +670,11 @@ def handle_request(
         except ValueError as exc:
             return 400, {"error": f"Invalid timestamp: {exc}"}
 
+        ocr_max_delta = round(50.0 * max(1.0, days_since), 2)
         ocr_result = analyze_meter_photo(
             s3_key=s3_key,
             previous_reading=prev_reading,
+            max_delta=ocr_max_delta,
         )
         if ocr_result.get("cloudOcrUnavailable") or ocr_result.get("lowConfidence"):
             return 200, {
@@ -698,6 +700,7 @@ def handle_request(
         screen_error = validate_ocr_screen_reading(
             ocr_result.get("readingKwh"),
             prev_reading,
+            max_delta=ocr_max_delta,
         )
         if not ocr_result.get("screen", {}).get("isKwhScreen") or screen_error:
             return 400, {

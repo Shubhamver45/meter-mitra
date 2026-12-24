@@ -174,6 +174,7 @@ def _detect_image_format(key: str, image_bytes: Optional[bytes]) -> str:
 def analyze_meter_photo(
     s3_key: str,
     previous_reading: Optional[float] = None,
+    max_delta: float = 50.0,
 ) -> Dict[str, Any]:
     """Verify S3 object, run Rekognition DetectText, and invoke Bedrock fallback on glare or ambiguous label."""
     bucket = os.environ.get("PHOTOS_BUCKET")
@@ -236,7 +237,7 @@ def analyze_meter_photo(
             "notes": PHOTO_UPLOAD_FAILED_MESSAGE,
         }
 
-    parsed = extract_candidate_reading(detections, previous_reading)
+    parsed = extract_candidate_reading(detections, previous_reading, max_delta=max_delta)
 
     if parsed["screen"].get("explicitNonKwh"):
         return {
@@ -395,11 +396,11 @@ def analyze_meter_photo(
     if (
         previous_reading is not None
         and "." not in str(reading_val)
-        and (numeric_val - previous_reading) > 50.0
+        and (numeric_val - previous_reading) > max_delta
         and numeric_val >= previous_reading * 5
     ):
         scaled_val = round(numeric_val / 10.0, 1)
-        if previous_reading <= scaled_val <= previous_reading + 50.0:
+        if previous_reading <= scaled_val <= previous_reading + max_delta:
             numeric_val = scaled_val
 
     unit_unconfirmed = unit_label != "kwh"
@@ -423,7 +424,7 @@ def analyze_meter_photo(
             "notes": err_msg,
         }
 
-    range_error = validate_ocr_screen_reading(numeric_val, previous_reading)
+    range_error = validate_ocr_screen_reading(numeric_val, previous_reading, max_delta=max_delta)
     if range_error:
         return {
             "provider": "bedrock_vision",

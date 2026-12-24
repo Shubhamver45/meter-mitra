@@ -935,6 +935,87 @@ class ServiceFlowTests(unittest.TestCase):
         )
         self.assertEqual(st_missing, 404)
 
+    def test_week_gap_allows_up_to_50_units_per_day_in_ocr(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        now = datetime.now(timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0)
+        st, reg = handle_request(
+            "POST",
+            "/auth/register",
+            body={"identifier": "week@example.com", "pin": "1234", "displayName": "Week Skip"},
+        )
+        self.assertEqual(st, 200)
+        headers = {"Authorization": f"Bearer {reg['token']}"}
+
+        st, setup_res = handle_request(
+            "POST",
+            "/setup",
+            headers=headers,
+            body={
+                "householdName": "Week Home",
+                "baselineReading": 3250.0,
+                "baselineDate": (now - timedelta(days=10)).strftime("%Y-%m-%d"),
+            },
+        )
+        self.assertEqual(st, 200)
+        meter_id = setup_res["user"]["meterId"]
+
+        handle_request(
+            "POST",
+            "/readings",
+            headers=headers,
+            body={
+                "meterId": meter_id,
+                "readingKwh": 3300.0,
+                "timestamp": (now - timedelta(days=7)).isoformat().replace("+00:00", "Z"),
+            },
+        )
+
+        os.environ["PHOTOS_BUCKET"] = "meter-mitra-test-bucket"
+        try:
+            fake_boto3 = SimpleNamespace(client=lambda name, **_: SimpleNamespace())
+            with patch.dict(sys.modules, {"boto3": fake_boto3}), patch(
+                "lambdas.ocr_service._wait_for_s3_object", return_value=True
+            ), patch(
+                "lambdas.ocr_service._call_rekognition",
+                return_value=[{"text": "kWh", "confidence": 99.0}, {"text": "3365.0", "confidence": 98.5}],
+            ):
+                # 65 units over 7 days (~9.3/day) exceeds 50 total but is well under 7 * 50 = 350.
+                st_ok, ok_res = handle_request(
+                    "POST",
+                    "/analyze-meter",
+                    headers=headers,
+                    body={
+                        "meterId": meter_id,
+                        "s3Key": "meters/week/ok.jpg",
+                        "timestamp": now.isoformat().replace("+00:00", "Z"),
+                    },
+                )
+                self.assertEqual(st_ok, 200)
+                self.assertEqual(ok_res["readingKwh"], 3365.0)
+
+            with patch.dict(sys.modules, {"boto3": fake_boto3}), patch(
+                "lambdas.ocr_service._wait_for_s3_object", return_value=True
+            ), patch(
+                "lambdas.ocr_service._call_rekognition",
+                return_value=[{"text": "kWh", "confidence": 99.0}, {"text": "3700.0", "confidence": 98.5}],
+            ):
+                # 400 units over 7 days exceeds 7 * 50 = 350 and is still rejected.
+                st_bad, _ = handle_request(
+                    "POST",
+                    "/analyze-meter",
+                    headers=headers,
+                    body={
+                        "meterId": meter_id,
+                        "s3Key": "meters/week/too-high.jpg",
+                        "timestamp": now.isoformat().replace("+00:00", "Z"),
+                    },
+                )
+                self.assertEqual(st_bad, 400)
+        finally:
+            os.environ.pop("PHOTOS_BUCKET", None)
+
 
 if __name__ == "__main__":
     unittest.main()
